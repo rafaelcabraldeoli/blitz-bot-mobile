@@ -40,6 +40,46 @@
     };
   }
 
+  // =========================================================================
+  // VALIDAÇÃO AUTOMÁTICA DE SESSÃO VIP (HASH ASSINADO + EXPIRAÇÃO 24H)
+  // =========================================================================
+  const VIP_SALT = "FT_VIP_BLITZ_2026_#9841_SECURE";
+  const signVipPayload = (str) => {
+    let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+    const full = str + "|" + VIP_SALT;
+    for (let i = 0; i < full.length; i++) {
+      const ch = full.charCodeAt(i);
+      h1 = Math.imul(h1 ^ ch, 2654435761);
+      h2 = Math.imul(h2 ^ ch, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36).toUpperCase();
+  };
+
+  const generateFlushTimeVipToken = (userName, uid = "") => {
+    const cleanName = String(userName || "CLIENTE VIP").toUpperCase().slice(0, 28);
+    const exp = Date.now() + (24 * 60 * 60 * 1000);
+    const sig = signVipPayload(`${cleanName}|${uid}|${exp}`);
+    return btoa(unescape(encodeURIComponent(JSON.stringify({ u: cleanName, i: uid, e: exp, s: sig }))));
+  };
+
+  const verifyFlushTimeVipToken = (b64Token) => {
+    try {
+      const cleaned = String(b64Token || "").trim();
+      if (!cleaned) return { valid: false };
+      const json = decodeURIComponent(escape(atob(cleaned)));
+      const data = JSON.parse(json);
+      if (!data || !data.u || !data.e || !data.s) return { valid: false };
+      const expectedSig = signVipPayload(`${data.u}|${data.i || ""}|${data.e}`);
+      if (data.s !== expectedSig) return { valid: false };
+      if (Date.now() > Number(data.e)) return { valid: false };
+      return { valid: true, user: String(data.u).toUpperCase(), expiresAt: Number(data.e) };
+    } catch (e) {
+      return { valid: false };
+    }
+  };
+
   const hostLower = (window.location.host || "").toLowerCase();
   const pathLower = (window.location.pathname || "").toLowerCase();
   const titleLower = (document.title || "").toLowerCase();
@@ -54,9 +94,66 @@
   );
 
   // =========================================================================
-  // MODO 1: ESCUTA O PAINEL FLUSHTIME (VERIFICA E DESTRAVA LOGIN DO CLIENTE)
+  // MODO 1: ESCUTA O PAINEL FLUSHTIME (VERIFICA VIP E REDIRECIONA NO MOBILE)
   // =========================================================================
   if (isFlushTimePanel) {
+    let latestVerifiedVip = { allowed: false, user: "", uid: "" };
+    let mobileRedirectDone = false;
+
+    const showMobileAuthToast = (text, isSuccess) => {
+      if (!window.__bbMobileLoaded) return;
+      let toast = document.getElementById("ft-mob-auth-toast");
+      if (!toast) {
+        toast = document.createElement("div");
+        toast.id = "ft-mob-auth-toast";
+        toast.style.cssText = [
+          "position:fixed",
+          "top:16px",
+          "left:50%",
+          "transform:translateX(-50%)",
+          "z-index:999999",
+          "padding:12px 18px",
+          "border-radius:10px",
+          "font-family:sans-serif",
+          "font-weight:800",
+          "font-size:13px",
+          "text-align:center",
+          "max-width:90vw",
+          "box-shadow:0 8px 25px rgba(0,0,0,0.75)"
+        ].join(";");
+        document.body.appendChild(toast);
+      }
+      toast.style.background = isSuccess ? "#064e3b" : "#7f1d1d";
+      toast.style.border = isSuccess ? "1.5px solid #10b981" : "1.5px solid #ef4444";
+      toast.style.color = "#ffffff";
+      toast.textContent = text;
+    };
+
+    const handleMobileAutoReturnIfVip = () => {
+      if (!window.__bbMobileLoaded || mobileRedirectDone) return;
+      if (latestVerifiedVip.allowed) {
+        mobileRedirectDone = true;
+        const token = generateFlushTimeVipToken(latestVerifiedVip.user, latestVerifiedVip.uid);
+        let returnCasinoUrl = "https://blitz4.casino/pt/games/double";
+        try {
+          const urlParams = new URLSearchParams(window.location.search);
+          const refParam = urlParams.get("return_casino");
+          if (refParam && /^https?:\/\/(www\.)?(blitz|blaze)/i.test(refParam)) {
+            returnCasinoUrl = refParam.split("#")[0];
+          } else if (document.referrer && /^https?:\/\/(www\.)?(blitz|blaze)/i.test(document.referrer)) {
+            returnCasinoUrl = document.referrer.split("#")[0];
+          }
+        } catch (e) {}
+
+        showMobileAuthToast(`✅ VIP CONFIRMADO (${latestVerifiedVip.user})! VOLTANDO PARA A BLITZ...`, true);
+        setTimeout(() => {
+          window.location.href = `${returnCasinoUrl}#ftvip=${encodeURIComponent(token)}`;
+        }, 900);
+      } else {
+        showMobileAuthToast("🔒 FAÇA LOGIN COM UMA CONTA VIP ATIVA NO FLUSHTIME E TOQUE NO FAVORITO NOVAMENTE.", false);
+      }
+    };
+
     const syncAuthFromUserObj = (rawUser) => {
       if (!rawUser || typeof rawUser !== "object") return false;
       const isBlocked =
@@ -65,34 +162,51 @@
         rawUser.status === "blocked" ||
         rawUser.active === false;
 
-      const hasIdentity = !!(
-        rawUser.id ||
-        rawUser.uid ||
-        rawUser.email ||
-        rawUser.username ||
-        rawUser.name ||
-        rawUser.token
-      );
+      const hasExplicitNonVip =
+        rawUser.isVip === false ||
+        rawUser.vip === false ||
+        (typeof rawUser.plan === "string" && rawUser.plan.toLowerCase() === "free") ||
+        (typeof rawUser.role === "string" && rawUser.role.toLowerCase() === "free");
 
+      const uid = String(rawUser.uid || rawUser.id || "");
+      const hasIdentity = !!(uid || rawUser.email || rawUser.username || rawUser.name || rawUser.token);
       if (!hasIdentity) return false;
 
-      const isAllowed = !isBlocked;
+      let autoActivatedFlag = true;
+      if (uid) {
+        const flagVal = localStorage.getItem(`flushtime_bot_auto_activated_${uid}`);
+        if (flagVal === "false") autoActivatedFlag = false;
+      }
+
+      const isAllowed = !isBlocked && !hasExplicitNonVip && autoActivatedFlag;
       const userName = rawUser.name || rawUser.username || rawUser.email || "Cliente VIP";
+
+      latestVerifiedVip = {
+        allowed: isAllowed,
+        user: isAllowed ? String(userName).toUpperCase() : "",
+        uid
+      };
 
       chrome.storage.local.set({
         ft_auth_allowed: isAllowed,
-        ft_auth_user: isAllowed ? String(userName).toUpperCase() : "",
+        ft_auth_user: latestVerifiedVip.user,
         ft_auth_url: window.location.href,
         ft_auth_last_sync: Date.now()
       });
+
+      if (window.__bbMobileLoaded) handleMobileAutoReturnIfVip();
       return true;
     };
 
     const scanFlushTimeLocalStorage = () => {
       try {
+        let activatedUid = "";
         for (let i = 0; i < localStorage.length; i++) {
           const k = localStorage.key(i);
           if (!k) continue;
+          if (k.startsWith("flushtime_bot_auto_activated_") && localStorage.getItem(k) === "true") {
+            activatedUid = k.replace("flushtime_bot_auto_activated_", "");
+          }
           const kl = k.toLowerCase();
           if (kl.includes("user") || kl.includes("auth") || kl.includes("flush") || kl.includes("session")) {
             const raw = localStorage.getItem(k);
@@ -102,7 +216,26 @@
             if (syncAuthFromUserObj(candidate)) return true;
           }
         }
+
+        if (activatedUid) {
+          const headerBadge = document.querySelector("header, nav");
+          const badgeText = headerBadge ? (headerBadge.textContent || "").match(/★\s*([A-ZÀ-Ú0-9_ ]{2,20})\s*★/i) : null;
+          const detectedName = badgeText ? badgeText[1].trim() : "CLIENTE VIP";
+          latestVerifiedVip = { allowed: true, user: detectedName.toUpperCase(), uid: activatedUid };
+          chrome.storage.local.set({
+            ft_auth_allowed: true,
+            ft_auth_user: latestVerifiedVip.user,
+            ft_auth_url: window.location.href,
+            ft_auth_last_sync: Date.now()
+          });
+          if (window.__bbMobileLoaded) handleMobileAutoReturnIfVip();
+          return true;
+        }
       } catch (e) {}
+
+      if (window.__bbMobileLoaded && !latestVerifiedVip.allowed) {
+        showMobileAuthToast("🔒 CONTA NÃO VIP OU DESLOGADA. ENTRE COM CONTA VIP E TOQUE NO FAVORITO.", false);
+      }
       return false;
     };
 
@@ -130,6 +263,7 @@
         const user = d.currentUser || d.user || d.data?.currentUser || d.data?.user || null;
         if (!syncAuthFromUserObj(user)) {
           if (d.type === "FLUSHTIME_PONG_TO_EXTENSION" || d.type === "FLUSHTIME_STATE_SYNC") {
+            latestVerifiedVip = { allowed: false, user: "", uid: "" };
             chrome.storage.local.set({
               ft_auth_allowed: false,
               ft_auth_user: "",
@@ -150,6 +284,26 @@
     return;
   }
 
+  // Captura token VIP vindo do redirecionamento automático do FlushTime (#ftvip=...)
+  try {
+    const hashStr = window.location.hash || "";
+    const matchVip = hashStr.match(/ftvip=([^&]+)/);
+    if (matchVip && matchVip[1]) {
+      const decodedToken = decodeURIComponent(matchVip[1]);
+      const check = verifyFlushTimeVipToken(decodedToken);
+      if (check.valid) {
+        chrome.storage.local.set({
+          ft_auth_allowed: true,
+          ft_auth_user: check.user,
+          ft_auth_expires_at: check.expiresAt,
+          ft_auth_last_sync: Date.now()
+        });
+      }
+      // Limpa o hash da URL para ficar discreto
+      history.replaceState(null, "", window.location.pathname + window.location.search);
+    }
+  } catch (e) {}
+
   const BB = (window.BlitzBot = {
     active: true,
     isMobileScript: !!window.__bbMobileLoaded,
@@ -165,6 +319,7 @@
     state: {
       running: false,
       horizontal: true,
+      compactMode: false,
       theme: "blue",
       infinityMode: false,
       reiMode: false,
@@ -886,8 +1041,6 @@
     }
   };
 
-  // 21 casas contando com o quadro da cor:
-  // A próxima rodada será a 21ª casa se history[19] (20ª posição) for P ou A
   BB.getEsSignalAtCurrentSlot = (historyNewestFirst) => {
     if (!BB.state.esMode || !Array.isArray(historyNewestFirst) || historyNewestFirst.length < 20) {
       return null;

@@ -299,17 +299,21 @@
   BB.evaluateAuth = (res) => {
     const now = Date.now();
     const lastSync = res.ft_auth_last_sync || 0;
-    const isFresh = (now - lastSync) < (7 * 86400000);
+    const expiresAt = Number(res.ft_auth_expires_at) || 0;
+    const isFresh = BB.isMobileScript
+      ? (expiresAt > 0 ? now < expiresAt : (now - lastSync) < (24 * 60 * 60 * 1000))
+      : (now - lastSync) < (7 * 86400000);
+
     if (res.ft_auth_url) BB.auth.panelUrl = res.ft_auth_url;
 
     if (!lastSync || !isFresh) {
       BB.auth.allowed = false;
       BB.auth.reason = BB.isMobileScript
-        ? "CLIQUE EM 'LIBERAR MOBILE' OU FAÇA LOGIN NO PAINEL FLUSHTIME"
-        : "ABRA E FAÇA LOGIN NO PAINEL FLUSHTIME PARA LIBERAR O ROBÔ";
+        ? "1. TOQUE EM 'ABRIR PAINEL FLUSHTIME' E FAÇA LOGIN NA SUA CONTA VIP.\n2. DEPOIS TOQUE NO FAVORITO 'ABRIR BOT' LÁ DENTRO PARA VOLTAR LIBERADO!"
+        : "ABRA E FAÇA LOGIN COM SUA CONTA VIP NO PAINEL FLUSHTIME PARA LIBERAR O ROBÔ";
     } else if (!res.ft_auth_allowed) {
       BB.auth.allowed = false;
-      BB.auth.reason = "FAÇA LOGIN OU VERIFIQUE SUA ATIVAÇÃO NO PAINEL FLUSHTIME";
+      BB.auth.reason = "ACESSO EXCLUSIVO PARA CLIENTES VIP FLUSHTIME";
     } else {
       BB.auth.allowed = true;
       BB.auth.user = res.ft_auth_user || "ATIVO";
@@ -1241,13 +1245,23 @@
     const userBadge = document.getElementById("bb-user-badge");
     const openLink = document.getElementById("bb-open-ft-link");
     if (!lockOverlay) return;
-    if (openLink && BB.auth.panelUrl) openLink.href = BB.auth.panelUrl;
+    if (openLink) {
+      const baseFt = (BB.auth.panelUrl || "https://flushtime.com.br").split("?")[0].split("#")[0];
+      if (BB.isMobileScript) {
+        const retUrl = encodeURIComponent(window.location.href.split("#")[0]);
+        openLink.href = `${baseFt}?return_casino=${retUrl}`;
+        openLink.target = "_self";
+      } else {
+        openLink.href = baseFt;
+        openLink.target = "_blank";
+      }
+    }
     if (BB.auth.allowed) {
       lockOverlay.style.display = "none";
       if (userBadge) userBadge.textContent = `● ${BB.auth.user}`;
     } else {
       lockOverlay.style.display = "flex";
-      if (lockMsg) lockMsg.textContent = BB.auth.reason;
+      if (lockMsg) lockMsg.innerText = BB.auth.reason;
       if (userBadge) userBadge.textContent = "🔒 BLOQUEADO";
     }
   };
@@ -1364,9 +1378,9 @@
     const mnGaleVal = BB.getMnMaxGale();
     const esGaleVal = BB.getEsMaxGale();
 
-    const mobileUnlockBtnHtml = BB.isMobileScript
-      ? `<button id="bb-mobile-unlock-btn" style="background:linear-gradient(180deg,#f59e0b,#d97706);color:#090d16;padding:9px 14px;border-radius:8px;font-weight:900;font-size:12px;border:1px solid #fef08a;cursor:pointer;">🔓 LIBERAR MOBILE</button>`
-      : "";
+    const recheckBtnHtml = BB.isMobileScript
+      ? ""
+      : `<button id="bb-recheck-auth-btn" style="background:linear-gradient(180deg,#16a34a,#15803d);color:#fff;padding:9px 14px;border-radius:8px;font-weight:800;font-size:12px;border:1px solid #4ade80;cursor:pointer;">↻ JÁ FIZ LOGIN</button>`;
 
     panel.innerHTML = `
       <div class="bb-resize-handle-r" id="bb-resize-r"></div>
@@ -1433,18 +1447,15 @@
               <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>
             </svg>
           </div>
-          <div style="font-family:Orbitron,sans-serif;font-weight:900;font-size:15px;color:#ef4444;margin-bottom:8px;letter-spacing:0.05em;">ACESSO RESTRITO</div>
-          <div id="bb-lock-msg" style="font-size:12.5px;color:#cbd5e1;line-height:1.45;margin-bottom:16px;font-weight:600;">
+          <div style="font-family:Orbitron,sans-serif;font-weight:900;font-size:15px;color:#ef4444;margin-bottom:8px;letter-spacing:0.05em;">ACESSO RESTRITO VIP</div>
+          <div id="bb-lock-msg" style="font-size:12.5px;color:#cbd5e1;line-height:1.45;margin-bottom:16px;font-weight:600;white-space:pre-line;">
             AGUARDANDO SINCRONIZAÇÃO COM PAINEL FLUSHTIME...
           </div>
           <div style="display:flex;flex-wrap:wrap;gap:8px;justify-content:center;">
             <a id="bb-open-ft-link" href="https://flushtime.com.br" target="_blank" style="background:linear-gradient(180deg,#0284c7,#0369a1);color:#fff;text-decoration:none;padding:9px 16px;border-radius:8px;font-weight:800;font-size:12px;border:1px solid #38bdf8;box-shadow:0 0 12px rgba(56,189,248,0.4);">
               ABRIR PAINEL FLUSHTIME
             </a>
-            <button id="bb-recheck-auth-btn" style="background:linear-gradient(180deg,#16a34a,#15803d);color:#fff;padding:9px 14px;border-radius:8px;font-weight:800;font-size:12px;border:1px solid #4ade80;cursor:pointer;">
-              ↻ JÁ FIZ LOGIN
-            </button>
-            ${mobileUnlockBtnHtml}
+            ${recheckBtnHtml}
           </div>
         </div>
 
@@ -1780,7 +1791,6 @@
     const minBtn = document.getElementById("bb-btn-min");
     const closeBtn = document.getElementById("bb-btn-close");
     const recheckAuthBtn = document.getElementById("bb-recheck-auth-btn");
-    const mobileUnlockBtn = document.getElementById("bb-mobile-unlock-btn");
 
     if (compactBtn) {
       compactBtn.onclick = () => {
@@ -1795,28 +1805,14 @@
       };
     }
 
-    if (mobileUnlockBtn) {
-      mobileUnlockBtn.onclick = () => {
-        chrome.storage.local.set({
-          ft_auth_allowed: true,
-          ft_auth_user: "MOBILE VIP",
-          ft_auth_last_sync: Date.now()
-        }, () => {
-          BB.evaluateAuth({ ft_auth_allowed: true, ft_auth_user: "MOBILE VIP", ft_auth_last_sync: Date.now() });
-          BB.updateLockScreen();
-          BB.updateStatus("🔓 MODO MOBILE LIBERADO!");
-        });
-      };
-    }
-
     if (recheckAuthBtn) {
       recheckAuthBtn.onclick = () => {
-        chrome.storage.local.get(["ft_auth_allowed", "ft_auth_user", "ft_auth_url", "ft_auth_last_sync"], (res) => {
+        chrome.storage.local.get(["ft_auth_allowed", "ft_auth_user", "ft_auth_url", "ft_auth_last_sync", "ft_auth_expires_at"], (res) => {
           BB.evaluateAuth(res);
           BB.updateLockScreen();
           if (!BB.auth.allowed) {
             const msgEl = document.getElementById("bb-lock-msg");
-            if (msgEl) msgEl.textContent = "SINCRONIZANDO... DEIXE A ABA DO PAINEL FLUSHTIME LOGADA E ABERTA!";
+            if (msgEl) msgEl.innerText = "SINCRONIZANDO... DEIXE A ABA DO PAINEL FLUSHTIME LOGADA E ABERTA!";
           }
         });
       };
@@ -2788,7 +2784,7 @@
     const engineTimer = setInterval(async () => {
       try {
         if (!chrome.runtime || !chrome.runtime.id) { clearInterval(engineTimer); return; }
-        chrome.storage.local.get(["ft_auth_allowed", "ft_auth_user", "ft_auth_url", "ft_auth_last_sync"], (res) => {
+        chrome.storage.local.get(["ft_auth_allowed", "ft_auth_user", "ft_auth_url", "ft_auth_last_sync", "ft_auth_expires_at"], (res) => {
           if (chrome.runtime.lastError) return;
           BB.evaluateAuth(res);
           BB.updateLockScreen();
@@ -2808,7 +2804,7 @@
   chrome.storage.local.get([
     "blitzBotState", "blitzBotSessionStats", "blitzPhRuntimeState", "blitzMnRuntimeState",
     "blitzSaved600History", "blitzBotBetLogs", "blitzTsFixV2",
-    "ft_auth_allowed", "ft_auth_user", "ft_auth_url", "ft_auth_last_sync"
+    "ft_auth_allowed", "ft_auth_user", "ft_auth_url", "ft_auth_last_sync", "ft_auth_expires_at"
   ], (res) => {
     let savedObj = res.blitzBotState || null;
     if (!savedObj) {
@@ -2872,7 +2868,7 @@
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== "local") return;
     if (changes.ft_auth_allowed || changes.ft_auth_last_sync || changes.ft_auth_user) {
-      chrome.storage.local.get(["ft_auth_allowed", "ft_auth_user", "ft_auth_url", "ft_auth_last_sync"], (res) => {
+      chrome.storage.local.get(["ft_auth_allowed", "ft_auth_user", "ft_auth_url", "ft_auth_last_sync", "ft_auth_expires_at"], (res) => {
         BB.evaluateAuth(res);
         BB.updateLockScreen();
       });
