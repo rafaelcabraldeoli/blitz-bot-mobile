@@ -1346,6 +1346,9 @@
         panel.style.right = "auto";
       }
     }
+    if (BB.state.compactMode) {
+      panel.classList.add("bb-compact");
+    }
     if (window.innerWidth > 768) {
       if (BB.state.customWidth) panel.style.width = `${BB.state.customWidth}px`;
       if (BB.state.customHeight) panel.style.height = `${BB.state.customHeight}px`;
@@ -1416,9 +1419,10 @@
             <button class="bb-theme-dot" data-theme="black"></button>
             <button class="bb-theme-dot" data-theme="red"></button>
           </div>
-          <button class="bb-win-btn ${BB.state.horizontal ? "active" : ""}" id="bb-btn-layout">⇄</button>
-          <button class="bb-win-btn" id="bb-btn-min">−</button>
-          <button class="bb-win-btn" id="bb-btn-close">×</button>
+          <button class="bb-win-btn ${BB.state.compactMode ? "active" : ""}" id="bb-btn-compact" title="Diminuir / Aumentar Quadro (Meia Tela)">◫</button>
+          <button class="bb-win-btn ${BB.state.horizontal ? "active" : ""}" id="bb-btn-layout" title="Alternar Layout">⇄</button>
+          <button class="bb-win-btn" id="bb-btn-min" title="Minimizar / Expandir">−</button>
+          <button class="bb-win-btn" id="bb-btn-close" title="Ocultar / Mostrar">×</button>
         </div>
       </div>
 
@@ -1771,11 +1775,25 @@
     const histBtn = document.getElementById("bb-btn-history");
     const betLogsBtn = document.getElementById("bb-btn-betlogs");
     const infBtn = document.getElementById("bb-btn-infinity");
+    const compactBtn = document.getElementById("bb-btn-compact");
     const layoutBtn = document.getElementById("bb-btn-layout");
     const minBtn = document.getElementById("bb-btn-min");
     const closeBtn = document.getElementById("bb-btn-close");
     const recheckAuthBtn = document.getElementById("bb-recheck-auth-btn");
     const mobileUnlockBtn = document.getElementById("bb-mobile-unlock-btn");
+
+    if (compactBtn) {
+      compactBtn.onclick = () => {
+        BB.state.compactMode = !BB.state.compactMode;
+        panel.classList.toggle("bb-compact", BB.state.compactMode);
+        compactBtn.classList.toggle("active", BB.state.compactMode);
+        if (body.style.display === "none") {
+          body.style.display = (BB.state.horizontal && window.innerWidth > 768) ? "grid" : "block";
+          if (minBtn) minBtn.textContent = "−";
+        }
+        BB.saveState();
+      };
+    }
 
     if (mobileUnlockBtn) {
       mobileUnlockBtn.onclick = () => {
