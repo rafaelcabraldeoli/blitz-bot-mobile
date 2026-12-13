@@ -284,7 +284,6 @@
     return;
   }
 
-  // Captura token VIP vindo do redirecionamento automático do FlushTime (#ftvip=...)
   try {
     const hashStr = window.location.hash || "";
     const matchVip = hashStr.match(/ftvip=([^&]+)/);
@@ -299,62 +298,21 @@
           ft_auth_last_sync: Date.now()
         });
       }
-      // Limpa o hash da URL para ficar discreto
       history.replaceState(null, "", window.location.pathname + window.location.search);
     }
   } catch (e) {}
 
+  // =========================================================================
+  // MOTOR PREDITIVO ADAPTATIVO (0=BRANCO, 1..7=AMARELO, 8..14=PRETO)
+  // =========================================================================
   const BB = (window.BlitzBot = {
     active: true,
     isMobileScript: !!window.__bbMobileLoaded,
     officialBlitzList: [],
-    betHistoryLogs: [],
-    lastRenderedStonesHash: "",
-    historyModalOpen: false,
-    betLogsModalOpen: false,
-    shareModalOpen: false,
-    editingTriggerId: null,
     lastStorageSaveMs: 0,
 
     state: {
-      running: false,
-      horizontal: true,
-      compactMode: false,
-      theme: "blue",
-      infinityMode: false,
-      reiMode: false,
-      reiMaxGales: 2,
-      phMode: false,
-      phMinSeq: 4,
-      phMaxSeq: 15,
-      phMaxGale: 3,
-      mnMode: false,
-      mnMaxGale: 2,
-      esMode: false,
-      esMaxGale: 2,
-      betColorVal: 2.0,
-      betWhiteVal: 1.0,
-      coverWhite: true,
-      galeMult: 2.0,
-      stopWin: 50.0,
-      stopLoss: 30.0,
-      scheduledStartEnabled: false,
-      scheduledStartTime: "14:00",
-      scheduledStopEnabled: false,
-      scheduledStopTime: "18:00",
-      autoRestartEnabled: false,
-      autoRestartDelay: "2",
-      restartOnStopLoss: false,
-      autoWithdrawOnWin: true,
-      withdrawMode: "percent",
-      withdrawValue: 75,
-      newTriggerGale: 1,
-      customWidth: null,
-      customHeight: null,
-      triggers: [
-        { id: 1, type: "seq", pattern: "A,P,P", target: "P", maxGale: 1, active: true },
-        { id: 2, type: "min", pattern: "01,03,07", target: "B", maxGale: 1, active: true }
-      ]
+      running: false
     },
 
     auth: {
@@ -364,710 +322,291 @@
       reason: "AGUARDANDO PAINEL FLUSHTIME..."
     },
 
-    session: {
-      profit: 0,
-      peakProfit: 0,
-      wins: 0,
-      losses: 0,
-      lastProcessedKey: "",
-      lastBetRoundKey: "",
-      lastBetTimestampMs: 0,
-      activeBet: null,
-      carryoverGaleLevel: 0,
-      betPlacedThisRound: false,
-      isExecuting: false,
-      isWithdrawing: false,
-      scheduledStartTargetMs: 0,
-      scheduledStopTargetMs: 0,
-      scheduledRestartAtMs: 0,
-      scheduledReason: "",
-      roundOpenedAtMs: 0,
-      wasBettingOpen: false,
-      slotEntriesCount: {}
+    // Estado do algoritmo preditivo e aprendizado contínuo
+    predictor: {
+      currentNum: null,         // 0..14
+      currentColor: "",         // "A", "P", "B"
+      generatedAtMs: 0,
+      lastFeatures: null,       // Fatores usados para chegar no número atual
+      evaluatedThisPrediction: false,
+      lastProcessedSpinKey: "",
+
+      // Estatísticas geradas pelo algoritmo (para manter ~47% A, ~47% P, ~6% B e 50/50 par/ímpar)
+      genCounts: { A: 0, P: 0, B: 0, even: 0, odd: 0, total: 0 },
+
+      // Desempenho real contra a Blitz e Aprendizado (10% a 100%)
+      exactHits: 0,
+      colorHits: 0,
+      totalEvaluated: 0,
+      learningScore: 10,        // Começa em 10% e sobe até 100%
+
+      // Pesos aprendidos a partir de acertos exatos (ex: previu 6 e saiu 6)
+      weights: {
+        timeHarmonic: 1.0,      // Influência de hora/minuto/segundo do timestamp
+        parityMirror: 1.0,      // Influência da paridade da última pedra real
+        deltaStep: 1.0,         // Influência da diferença numérica recente
+        frequencyBalance: 1.0   // Influência do equilíbrio paralelo Preto/Amarelo + 6% Branco
+      },
+      learnedDeltas: {},        // Mapa de deslocamentos que geraram acertos exatos (ex: "+3": 2.4)
+      learnedNumberBoost: {}    // Reforço por número quando o padrão temporal se repete
     }
   });
 
-  // =========================================================================
-  // MÓDULO 1: IA REI (2+ CORES NO G0 + STANDBY DE 3 CORES NO GALE)
-  // =========================================================================
-  BB.rei = {
-    phase: "IDLE",
-    galeLevel: 0,
-    targetColor: "",
-    standbyStreakColor: "",
-    standbyStreakCount: 0,
-    lastStatusText: "Aguardando 2+ cores iguais (G0)"
+  BB.getColorForNumber = (n) => {
+    const num = Number(n);
+    if (num === 0) return "B";
+    if (num >= 1 && num <= 7) return "A";
+    return "P";
   };
 
-  BB.getReiMaxGales = () => {
-    const val = parseInt(BB.state.reiMaxGales, 10);
-    if (isNaN(val)) return 2;
-    return Math.min(5, Math.max(0, val));
+  // Semente determinística-caótica modulada por Hora, Minuto, Segundo e Timestamp
+  BB.computeTemporalEntropy = (tsMs) => {
+    const d = new Date(tsMs);
+    const h = d.getHours();
+    const m = d.getMinutes();
+    const s = d.getSeconds();
+    const bucket30s = Math.floor(tsMs / 30000);
+
+    // Mistura não-linear usando hora, minuto, segundo e o bloco de 30s
+    let x = ((h + 1) * 73856093) ^ ((m + 1) * 19349663) ^ ((s + 1) * 83492791) ^ (bucket30s * 2654435761);
+    x = Math.imul(x ^ (x >>> 15), 2246822507);
+    x = Math.imul(x ^ (x >>> 13), 3266489909);
+    const u01 = ((x ^ (x >>> 16)) >>> 0) / 4294967296;
+
+    return { h, m, s, bucket30s, u01 };
   };
 
-  BB.resetReiMachine = (reasonText = "Aguardando 2+ cores iguais (G0)") => {
-    BB.rei.phase = "IDLE";
-    BB.rei.galeLevel = 0;
-    BB.rei.targetColor = "";
-    BB.rei.standbyStreakColor = "";
-    BB.rei.standbyStreakCount = 0;
-    BB.rei.lastStatusText = reasonText;
-    try {
-      window.postMessage({ type: "BLITZ_REI_SIGNAL_STATE", command: "IDLE", phase: "IDLE" }, "*");
-    } catch (e) {}
-    if (typeof BB.renderReiPanelUI === "function") BB.renderReiPanelUI();
-  };
+  // Gera o próximo número (0..14) respeitando:
+  // - 6% Branco (0) e 94% divididos quase paralelamente entre Amarelo (1..7) e Preto (8..14)
+  // - Par e Ímpar divididos igualmente entre as cores
+  // - Interferência direta de Hora, Minuto e Segundo do timestamp atual
+  // - Reforço dos padrões aprendidos quando o algoritmo acerta o número em cheio
+  BB.generateNextPrediction = (nowMs = Date.now()) => {
+    const p = BB.predictor;
+    const temp = BB.computeTemporalEntropy(nowMs);
+    const totalGen = p.genCounts.total;
 
-  BB.renderReiPanelUI = () => {
-    const bar = document.getElementById("bb-rei-bar");
-    const statusEl = document.getElementById("bb-rei-status-txt");
-    const pillEl = document.getElementById("bb-rei-phase-pill");
-    if (!bar) return;
+    // 1. Define a cor alvo mantendo Branco em ~6% e Amarelo/Preto paralelos (~47% cada)
+    const whiteRatio = totalGen > 0 ? (p.genCounts.B / totalGen) : 0;
+    const yellowRatio = totalGen > 0 ? (p.genCounts.A / totalGen) : 0.47;
+    const blackRatio = totalGen > 0 ? (p.genCounts.P / totalGen) : 0.47;
 
-    if (!BB.state.reiMode) {
-      bar.style.display = "none";
-      return;
+    // Probabilidade dinâmica do Branco ajustada ao redor de 6% (0.06)
+    let whiteProb = 0.06 + ((0.06 - whiteRatio) * 0.45);
+    whiteProb = Math.min(0.11, Math.max(0.02, whiteProb));
+
+    // Combina entropia temporal (hora/minuto/segundo) com leve ruído
+    const colorRoll = ((temp.u01 * 0.72) + (Math.random() * 0.28)) % 1;
+
+    let chosenColor = "A";
+    if (colorRoll < whiteProb && totalGen >= 3) {
+      chosenColor = "B";
+    } else {
+      // Equilíbrio paralelo entre Amarelo e Preto
+      const diffAP = yellowRatio - blackRatio; // positivo = saiu mais Amarelo; negativo = saiu mais Preto
+      const yellowThreshold = 0.50 - (diffAP * 0.85 * p.weights.frequencyBalance);
+      const apRoll = (((temp.h * 17 + temp.m * 31 + temp.s * 13) % 100) / 100 * 0.55) + (Math.random() * 0.45);
+      chosenColor = apRoll < yellowThreshold ? "A" : "P";
     }
 
-    bar.style.display = "block";
-    const colorName = { A: "AMARELO", P: "PRETO" };
-
-    if (pillEl) {
-      if (BB.rei.phase === "STANDBY") {
-        pillEl.textContent = `⏸ STANDBY (G${BB.rei.galeLevel} RETIDO • ${BB.rei.standbyStreakCount}/3)`;
-        pillEl.className = "bb-rei-pill standby";
-      } else if (BB.rei.phase === "ACTIVE") {
-        pillEl.textContent = `🎯 ATIVO G${BB.rei.galeLevel} → ${colorName[BB.rei.targetColor] || ""}`;
-        pillEl.className = "bb-rei-pill active";
-      } else {
-        pillEl.textContent = "👑 BUSCANDO 2+ IGUAIS";
-        pillEl.className = "bb-rei-pill idle";
-      }
+    // 2. Se for Branco, o número é 0
+    if (chosenColor === "B") {
+      p.genCounts.B++;
+      p.genCounts.even++;
+      p.genCounts.total++;
+      p.currentNum = 0;
+      p.currentColor = "B";
+      p.generatedAtMs = nowMs;
+      p.evaluatedThisPrediction = false;
+      p.lastFeatures = { h: temp.h, m: temp.m, s: temp.s, parity: "EVEN", deltaUsed: 0, color: "B", num: 0 };
+      BB.savePredictorState();
+      return { num: 0, color: "B" };
     }
 
-    if (statusEl) statusEl.textContent = BB.rei.lastStatusText;
-  };
+    // 3. Para Amarelo (1..7) ou Preto (8..14): divide Par e Ímpar igualmente (50% / 50%)
+    const candidates = chosenColor === "A" ? [1, 2, 3, 4, 5, 6, 7] : [8, 9, 10, 11, 12, 13, 14];
+    const evenRatio = totalGen > 0 ? (p.genCounts.even / totalGen) : 0.5;
+    const preferEven = evenRatio < 0.50;
 
-  BB.onReiNewSpin = (lastSpin, historyNewestFirst) => {
-    if (!BB.state.reiMode || !lastSpin) return { outcome: "NONE" };
-    const c = lastSpin.color;
-    const colorName = { A: "AMARELO", P: "PRETO", B: "BRANCO" };
+    const lastRealSpin = BB.officialBlitzList[0] || null;
+    const lastRealNum = lastRealSpin ? Number(lastRealSpin.num) : ((temp.m + temp.s) % 15);
+    const lastRealParityEven = (lastRealNum % 2 === 0);
 
-    if (BB.rei.phase === "ACTIVE") {
-      const won = (c === BB.rei.targetColor) || (c === "B");
-      const playedGale = BB.rei.galeLevel;
-      const playedTarget = BB.rei.targetColor;
+    // Pontua cada candidato da cor escolhida usando hora, minuto, segundo, paridade e aprendizado
+    let bestNum = candidates[0];
+    let bestScore = -Infinity;
+    let chosenDelta = 0;
 
-      if (won) {
-        BB.resetReiMachine(`✅ WIN no G${playedGale} (${colorName[c]})! Aguardando 2+ iguais...`);
-        return { outcome: "WIN", galeLevel: playedGale, targetColor: playedTarget };
+    candidates.forEach((cand) => {
+      const isEven = (cand % 2 === 0);
+      let score = 0;
+
+      // Equilíbrio 50/50 entre pares e ímpares
+      if (isEven === preferEven) score += 2.2;
+
+      // Interferência da Hora, Minuto e Segundo do timestamp atual
+      const timeFormula = ((temp.h * 3) + (temp.m * 7) + (temp.s * 11) + cand) % 14;
+      const harmonicMatch = 1 - (Math.abs(timeFormula - cand) / 14);
+      score += harmonicMatch * 2.5 * p.weights.timeHarmonic;
+
+      // Relação com a última pedra real da Blitz (paridade e deslocamento)
+      if (isEven === lastRealParityEven) {
+        score += 0.9 * p.weights.parityMirror;
       }
+      const delta = cand - lastRealNum;
+      const learnedBoost = Number(p.learnedDeltas[String(delta)]) || 0;
+      score += learnedBoost * p.weights.deltaStep;
 
-      const maxGales = BB.getReiMaxGales();
-      if (playedGale < maxGales) {
-        const nextGale = playedGale + 1;
-        BB.rei.phase = "STANDBY";
-        BB.rei.galeLevel = nextGale;
-        BB.rei.targetColor = "";
-        BB.rei.standbyStreakColor = (c === "A" || c === "P") ? c : "";
-        BB.rei.standbyStreakCount = (c === "A" || c === "P") ? 1 : 0;
-        BB.rei.lastStatusText = `⏸ G${playedGale} errou! G${nextGale} em STANDBY (${BB.rei.standbyStreakCount}/3 ${colorName[BB.rei.standbyStreakColor] || ""})`;
+      // Reforço direto se este número já acertou em cheio em condições semelhantes
+      const numBoost = Number(p.learnedNumberBoost[String(cand)]) || 0;
+      score += numBoost * 0.6;
 
-        try {
-          window.postMessage({ type: "BLITZ_REI_SIGNAL_STATE", command: "STANDBY_PAUSE", phase: "STANDBY", galeLevel: nextGale }, "*");
-        } catch (e) {}
-        BB.renderReiPanelUI();
+      // Micro-variação controlada pelo timestamp para evitar repetição travada
+      const jitter = (((temp.s + cand * 19 + temp.m * 5) % 29) / 29) * 1.15 + (Math.random() * 0.65);
+      score += jitter;
 
-        return {
-          outcome: "STANDBY",
-          galeLevel: nextGale,
-          streakCount: BB.rei.standbyStreakCount,
-          streakColor: BB.rei.standbyStreakColor
-        };
-      } else {
-        BB.resetReiMachine(`❌ LOSS no G${playedGale}! Resetado para aguardar 2+ iguais...`);
-        return { outcome: "LOSS", maxGale: playedGale };
+      if (score > bestScore) {
+        bestScore = score;
+        bestNum = cand;
+        chosenDelta = delta;
       }
-    }
+    });
 
-    if (BB.rei.phase === "STANDBY") {
-      if (c === "B") {
-        BB.rei.standbyStreakColor = "";
-        BB.rei.standbyStreakCount = 0;
-        BB.rei.lastStatusText = `⏸ STANDBY (G${BB.rei.galeLevel}): Saiu Branco, contagem zerada (0/3)`;
-        BB.renderReiPanelUI();
-        return { outcome: "NONE" };
-      }
+    p.genCounts[chosenColor]++;
+    if (bestNum % 2 === 0) p.genCounts.even++;
+    else p.genCounts.odd++;
+    p.genCounts.total++;
 
-      if (c === BB.rei.standbyStreakColor) {
-        BB.rei.standbyStreakCount++;
-      } else {
-        BB.rei.standbyStreakColor = c;
-        BB.rei.standbyStreakCount = 1;
-      }
-
-      if (BB.rei.standbyStreakCount >= 3) {
-        BB.rei.lastStatusText = `🔥 3x ${colorName[c]}! Liberando G${BB.rei.galeLevel} no ${colorName[c]}`;
-      } else {
-        BB.rei.lastStatusText = `⏸ STANDBY (G${BB.rei.galeLevel}): ${BB.rei.standbyStreakCount}/3 ${colorName[c]} seguidos...`;
-      }
-      BB.renderReiPanelUI();
-      return { outcome: "NONE" };
-    }
-
-    if (BB.rei.phase === "IDLE" && Array.isArray(historyNewestFirst) && historyNewestFirst.length >= 2) {
-      const s0 = historyNewestFirst[0]?.color;
-      const s1 = historyNewestFirst[1]?.color;
-      if ((s0 === "A" || s0 === "P") && s0 === s1) {
-        BB.rei.lastStatusText = `👑 Sequência 2x ${colorName[s0]} detectada! Pronto para G0`;
-      } else {
-        BB.rei.lastStatusText = "Aguardando 2+ cores iguais não-brancas (G0)";
-      }
-      BB.renderReiPanelUI();
-    }
-
-    return { outcome: "NONE" };
-  };
-
-  BB.getReiReadyEntry = (historyNewestFirst) => {
-    if (!BB.state.reiMode || !Array.isArray(historyNewestFirst) || historyNewestFirst.length < 2) return null;
-    const colorName = { A: "Amarelo", P: "Preto" };
-
-    if (BB.rei.phase === "STANDBY") {
-      if (BB.rei.standbyStreakCount >= 3 && (BB.rei.standbyStreakColor === "A" || BB.rei.standbyStreakColor === "P")) {
-        const target = BB.rei.standbyStreakColor;
-        const gale = BB.rei.galeLevel;
-        return { target, galeLevel: gale, label: `👑 IA REI G${gale} (${colorName[target]} após 3x)` };
-      }
-      return null;
-    }
-
-    if (BB.rei.phase === "IDLE") {
-      const latest = historyNewestFirst[0]?.color;
-      const previous = historyNewestFirst[1]?.color;
-      if ((latest === "A" || latest === "P") && latest === previous) {
-        return { target: latest, galeLevel: 0, label: `👑 IA REI G0 (${colorName[latest]} 2x)` };
-      }
-    }
-    return null;
-  };
-
-  BB.confirmReiEntryPlaced = (target, galeLevel) => {
-    BB.rei.phase = "ACTIVE";
-    BB.rei.targetColor = target;
-    BB.rei.galeLevel = galeLevel;
-    BB.rei.standbyStreakColor = "";
-    BB.rei.standbyStreakCount = 0;
-    const colorName = { A: "AMARELO", P: "PRETO" };
-    BB.rei.lastStatusText = `🎯 Jogada G${galeLevel} ativa no ${colorName[target] || target} (+ Branco)`;
-    BB.renderReiPanelUI();
-  };
-
-  // =========================================================================
-  // MÓDULO 2: IA P-H (PREDOMINÂNCIA 4-15 + STOP EDITÁVEL + PERSISTÊNCIA F5)
-  // =========================================================================
-  BB.ph = {
-    phase: "WAITING",
-    dominantColor: "",
-    galeLevel: 0,
-    oppositeStreak: 0,
-    mustCloseAfterFinal: false,
-    lastStatusText: "Aguardando 4 a 15 cores iguais..."
-  };
-
-  BB.getPhMinSeq = () => {
-    const v = parseInt(BB.state.phMinSeq, 10);
-    if (isNaN(v)) return 4;
-    return Math.min(15, Math.max(2, v));
-  };
-
-  BB.getPhMaxSeq = () => {
-    const v = parseInt(BB.state.phMaxSeq, 10);
-    if (isNaN(v)) return 15;
-    return Math.min(20, Math.max(BB.getPhMinSeq(), v));
-  };
-
-  BB.getPhMaxGale = () => {
-    const v = parseInt(BB.state.phMaxGale, 10);
-    if (isNaN(v)) return 3;
-    return Math.min(5, Math.max(0, v));
-  };
-
-  BB.savePhRuntimeState = () => {
-    if (!BB.ph) return;
-    const payload = {
-      phase: BB.ph.phase,
-      dominantColor: BB.ph.dominantColor,
-      galeLevel: BB.ph.galeLevel,
-      oppositeStreak: BB.ph.oppositeStreak,
-      mustCloseAfterFinal: !!BB.ph.mustCloseAfterFinal,
-      lastStatusText: BB.ph.lastStatusText || "",
-      activeBet: BB.session.activeBet && BB.session.activeBet.isPh ? BB.session.activeBet : null,
-      lastProcessedKey: BB.session.lastProcessedKey || "",
-      lastBetRoundKey: BB.session.lastBetRoundKey || "",
-      betPlacedThisRound: !!BB.session.betPlacedThisRound,
-      savedAtMs: Date.now()
+    p.currentNum = bestNum;
+    p.currentColor = chosenColor;
+    p.generatedAtMs = nowMs;
+    p.evaluatedThisPrediction = false;
+    p.lastFeatures = {
+      h: temp.h,
+      m: temp.m,
+      s: temp.s,
+      parity: bestNum % 2 === 0 ? "EVEN" : "ODD",
+      deltaUsed: chosenDelta,
+      color: chosenColor,
+      num: bestNum
     };
-    try {
-      localStorage.setItem("blitzPhRuntimeBackup", JSON.stringify(payload));
-    } catch (e) {}
-    chrome.storage.local.set({ blitzPhRuntimeState: payload });
+
+    BB.savePredictorState();
+    return { num: bestNum, color: chosenColor };
   };
 
-  BB.clearPhRuntimeState = () => {
-    try {
-      localStorage.removeItem("blitzPhRuntimeBackup");
-    } catch (e) {}
-    chrome.storage.local.remove("blitzPhRuntimeState");
-  };
+  // Avalia a previsão atual contra o resultado real da Blitz e aperfeiçoa os pesos
+  BB.evaluateAgainstRealSpin = (realSpin) => {
+    const p = BB.predictor;
+    if (!realSpin || p.currentNum === null || p.evaluatedThisPrediction) return null;
 
-  BB.resetPhMachine = (reasonText = "", clearStorage = true) => {
-    const minS = BB.getPhMinSeq();
-    const maxS = BB.getPhMaxSeq();
-    BB.ph.phase = "WAITING";
-    BB.ph.dominantColor = "";
-    BB.ph.galeLevel = 0;
-    BB.ph.oppositeStreak = 0;
-    BB.ph.mustCloseAfterFinal = false;
-    BB.ph.lastStatusText = reasonText || `Aguardando ${minS} a ${maxS} cores iguais...`;
-    if (clearStorage) BB.clearPhRuntimeState();
-    if (typeof BB.renderPhPanelUI === "function") BB.renderPhPanelUI();
-  };
+    const realNum = Number(realSpin.num);
+    const realColor = realSpin.color || BB.getColorForNumber(realNum);
+    if (isNaN(realNum) || !realColor) return null;
 
-  BB.restorePhRuntimeState = (savedRuntime) => {
-    let src = savedRuntime || null;
-    if (!src) {
-      try {
-        const raw = localStorage.getItem("blitzPhRuntimeBackup");
-        if (raw) src = JSON.parse(raw);
-      } catch (e) {}
-    }
-    if (!src || typeof src !== "object") return false;
+    p.evaluatedThisPrediction = true;
+    p.totalEvaluated++;
 
-    const ageMs = Date.now() - (Number(src.savedAtMs) || 0);
-    if (src.phase !== "PLAYING" || !src.dominantColor || ageMs > 20 * 60 * 1000) return false;
+    const predNum = Number(p.currentNum);
+    const predColor = p.currentColor;
 
-    BB.ph.phase = "PLAYING";
-    BB.ph.dominantColor = src.dominantColor;
-    BB.ph.galeLevel = Math.min(BB.getPhMaxGale(), Math.max(0, Number(src.galeLevel) || 0));
-    BB.ph.oppositeStreak = Math.max(0, Number(src.oppositeStreak) || 0);
-    BB.ph.mustCloseAfterFinal = !!src.mustCloseAfterFinal;
-    BB.ph.lastStatusText = src.lastStatusText || `⚡ Ciclo P-H restaurado (${BB.ph.dominantColor} • G${BB.ph.galeLevel})`;
+    // CASO 1: Acertou o número em cheio (ex: gerou 6 e saiu 6)
+    if (predNum === realNum) {
+      p.exactHits++;
+      p.colorHits++;
 
-    if (src.lastProcessedKey) BB.session.lastProcessedKey = src.lastProcessedKey;
-    if (src.lastBetRoundKey) BB.session.lastBetRoundKey = src.lastBetRoundKey;
-    if (src.activeBet && src.activeBet.isPh) {
-      BB.session.activeBet = src.activeBet;
-      BB.session.betPlacedThisRound = !!src.betPlacedThisRound;
-    } else {
-      BB.session.activeBet = null;
-      BB.session.betPlacedThisRound = false;
-    }
+      // Avalia como chegou a essa conclusão e reforça os parâmetros vencedores para repetir o padrão
+      p.weights.timeHarmonic = Math.min(2.8, p.weights.timeHarmonic + 0.18);
+      p.weights.deltaStep = Math.min(2.8, p.weights.deltaStep + 0.22);
+      p.weights.parityMirror = Math.min(2.5, p.weights.parityMirror + 0.12);
 
-    if (typeof BB.renderPhPanelUI === "function") BB.renderPhPanelUI();
-    return true;
-  };
-
-  BB.renderPhPanelUI = () => {
-    const bar = document.getElementById("bb-ph-bar");
-    const pillEl = document.getElementById("bb-ph-phase-pill");
-    const statusEl = document.getElementById("bb-ph-status-txt");
-    if (!bar) return;
-
-    if (!BB.state.phMode) {
-      bar.style.display = "none";
-      return;
-    }
-
-    bar.style.display = "block";
-    const colorName = { A: "AMARELO", P: "PRETO" };
-    const minS = BB.getPhMinSeq();
-    const maxS = BB.getPhMaxSeq();
-    const maxG = BB.getPhMaxGale();
-
-    if (pillEl) {
-      if (BB.ph.phase === "PLAYING") {
-        const oppTag = (maxG > 0 && BB.ph.oppositeStreak > 0) ? ` • Opostas: ${BB.ph.oppositeStreak}/${maxG}` : "";
-        const finalTag = BB.ph.mustCloseAfterFinal ? ` [TIRO FINAL G${maxG}]` : "";
-        pillEl.textContent = `⚡ JOGANDO ${colorName[BB.ph.dominantColor]} (G${BB.ph.galeLevel}/G${maxG}${oppTag})${finalTag}`;
-        pillEl.className = BB.ph.mustCloseAfterFinal ? "bb-ph-pill final" : "bb-ph-pill playing";
-      } else {
-        pillEl.textContent = `📊 BUSCANDO ${minS} A ${maxS} IGUAIS (ATÉ G${maxG})`;
-        pillEl.className = "bb-ph-pill waiting";
+      if (p.lastFeatures && p.lastFeatures.deltaUsed !== undefined) {
+        const dKey = String(p.lastFeatures.deltaUsed);
+        p.learnedDeltas[dKey] = Math.min(4.0, (Number(p.learnedDeltas[dKey]) || 0) + 0.65);
       }
-    }
+      const nKey = String(realNum);
+      p.learnedNumberBoost[nKey] = Math.min(3.5, (Number(p.learnedNumberBoost[nKey]) || 0) + 0.45);
 
-    if (statusEl) statusEl.textContent = BB.ph.lastStatusText;
-  };
-
-  BB.countLatestSameColorStreak = (historyNewestFirst) => {
-    if (!Array.isArray(historyNewestFirst) || historyNewestFirst.length === 0) return { color: "", count: 0 };
-    const firstColor = historyNewestFirst[0]?.color;
-    if (firstColor !== "A" && firstColor !== "P") return { color: "", count: 0 };
-    let count = 0;
-    for (let i = 0; i < historyNewestFirst.length; i++) {
-      if (historyNewestFirst[i]?.color === firstColor) count++;
-      else break;
-    }
-    return { color: firstColor, count };
-  };
-
-  BB.onPhBetResult = (lastSpin, won) => {
-    if (!BB.state.phMode || !lastSpin) return { outcome: "NONE" };
-    const colorName = { A: "AMARELO", P: "PRETO", B: "BRANCO" };
-    const domColor = BB.ph.dominantColor;
-    const playedGale = BB.ph.galeLevel;
-    const maxG = BB.getPhMaxGale();
-    const minS = BB.getPhMinSeq();
-    const maxS = BB.getPhMaxSeq();
-
-    const wasFinalAfterStopOpp = BB.ph.mustCloseAfterFinal || (maxG > 0 && BB.ph.oppositeStreak >= maxG) || (playedGale >= maxG && maxG > 0);
-
-    if (won) {
-      if (wasFinalAfterStopOpp) {
-        BB.resetPhMachine(`✅ WIN NO G${playedGale} APÓS ${maxG} OPOSTAS! Aguardando ${minS}-${maxS} iguais...`, true);
-        return { outcome: "WIN_AND_CLOSE", galeLevel: playedGale, dominantColor: domColor, maxGale: maxG };
-      }
-
-      BB.ph.galeLevel = 0;
-      BB.ph.oppositeStreak = 0;
-      BB.ph.mustCloseAfterFinal = false;
-      BB.ph.lastStatusText = `✅ WIN (${colorName[lastSpin.color]})! Seguindo no ${colorName[domColor]} (G0)`;
-      BB.savePhRuntimeState();
-      BB.renderPhPanelUI();
-      return { outcome: "WIN_CONTINUE", galeLevel: playedGale, dominantColor: domColor, maxGale: maxG };
-    }
-
-    BB.ph.oppositeStreak++;
-
-    if (playedGale < maxG) {
-      const nextGale = playedGale + 1;
-      BB.ph.galeLevel = nextGale;
-
-      if (BB.ph.oppositeStreak >= maxG || nextGale === maxG) {
-        BB.ph.mustCloseAfterFinal = true;
-        BB.ph.lastStatusText = `🔥 ${maxG} opostas seguidas! Executando G${maxG} FINAL no ${colorName[domColor]} e encerrando ciclo...`;
-      } else {
-        BB.ph.lastStatusText = `⚠️ Oposta ${BB.ph.oppositeStreak}/${maxG} • Avançando para G${nextGale} no ${colorName[domColor]}...`;
-      }
-
-      BB.savePhRuntimeState();
-      BB.renderPhPanelUI();
+      // Sobe a barra de aprendizado (10% a 100%)
+      p.learningScore = Math.min(100, Math.round(p.learningScore + 9));
+      BB.savePredictorState();
       return {
-        outcome: "ADVANCE_GALE",
-        nextGale,
-        oppositeStreak: BB.ph.oppositeStreak,
-        dominantColor: domColor,
-        maxGale: maxG
-      };
-    } else {
-      BB.resetPhMachine(`❌ LOSS no G${maxG}! Aguardando nova sequência ${minS}-${maxS}...`, true);
-      return { outcome: "LOSS", dominantColor: domColor, maxGale: maxG };
-    }
-  };
-
-  BB.getPhReadyEntry = (historyNewestFirst) => {
-    if (!BB.state.phMode || !Array.isArray(historyNewestFirst) || historyNewestFirst.length === 0) return null;
-
-    const colorName = { A: "Amarelo", P: "Preto" };
-    const minS = BB.getPhMinSeq();
-    const maxS = BB.getPhMaxSeq();
-    const maxG = BB.getPhMaxGale();
-
-    if (BB.ph.phase === "PLAYING" && (BB.ph.dominantColor === "A" || BB.ph.dominantColor === "P")) {
-      const g = BB.ph.galeLevel;
-      const finalTag = BB.ph.mustCloseAfterFinal ? " FINAL" : "";
-      return {
-        target: BB.ph.dominantColor,
-        galeLevel: g,
-        maxGale: maxG,
-        label: `⚡ IA P-H ${colorName[BB.ph.dominantColor]} (G${g}/G${maxG}${finalTag})`
+        type: "EXACT",
+        msg: `🎯 CRAVOU O ${realNum}! PADRÃO REFORÇADO (${p.learningScore}%)`
       };
     }
 
-    if (BB.ph.phase === "WAITING") {
-      const streak = BB.countLatestSameColorStreak(historyNewestFirst);
-      if ((streak.color === "A" || streak.color === "P") && streak.count >= minS && streak.count <= maxS) {
-        BB.ph.phase = "PLAYING";
-        BB.ph.dominantColor = streak.color;
-        BB.ph.galeLevel = 0;
-        BB.ph.oppositeStreak = 0;
-        BB.ph.mustCloseAfterFinal = false;
-        BB.ph.lastStatusText = `⚡ Predominância ${streak.count}x ${colorName[streak.color].toUpperCase()}! Entrando G0 (até G${maxG})...`;
-        BB.savePhRuntimeState();
-        BB.renderPhPanelUI();
+    // CASO 2: Acertou a cor (ex: gerou 6 e saiu 4), mas o objetivo é cravar o número exato
+    if (predColor === realColor) {
+      p.colorHits++;
 
-        return {
-          target: streak.color,
-          galeLevel: 0,
-          maxGale: maxG,
-          label: `⚡ IA P-H ${colorName[streak.color]} (${streak.count}x • G0)`
-        };
-      } else {
-        const infoTxt = streak.count > 0
-          ? `Contagem atual: ${streak.count}x ${colorName[streak.color]} (aguardando ${minS}-${maxS})`
-          : `Aguardando sequência de ${minS} a ${maxS} cores iguais...`;
-        if (BB.ph.lastStatusText !== infoTxt) {
-          BB.ph.lastStatusText = infoTxt;
-          BB.renderPhPanelUI();
-        }
+      // Ajusta o deslocamento numérico e paridade para aproximar o número exato
+      const diffNum = realNum - predNum;
+      const fixKey = String((p.lastFeatures?.deltaUsed || 0) + diffNum);
+      p.learnedDeltas[fixKey] = Math.min(3.5, (Number(p.learnedDeltas[fixKey]) || 0) + 0.30);
+
+      if ((predNum % 2) !== (realNum % 2)) {
+        p.weights.parityMirror = Math.max(0.5, p.weights.parityMirror - 0.08);
       }
+      p.weights.timeHarmonic = Math.min(2.6, p.weights.timeHarmonic + 0.06);
+
+      // Incremento moderado na barra de aprendizado (10% a 100%)
+      p.learningScore = Math.min(100, Math.round(p.learningScore + 3));
+      BB.savePredictorState();
+      return {
+        type: "COLOR",
+        msg: `✅ ACERTOU COR (PREVIU ${predNum}, SAIU ${realNum}) • CALIBRANDO NÚMERO`
+      };
     }
 
-    return null;
-  };
-
-  // =========================================================================
-  // MÓDULO 3: IA M-N (MINUTO DO NÚMERO 1-14 EM CASAS INCLUSIVAS)
-  // =========================================================================
-  BB.mn = {
-    queue: [],
-    lastRegisteredKey: "",
-    lastStatusText: "Aguardando número 1 a 14..."
-  };
-
-  BB.getMnMaxGale = () => {
-    const v = parseInt(BB.state.mnMaxGale, 10);
-    if (isNaN(v)) return 2;
-    return Math.min(5, Math.max(0, v));
-  };
-
-  BB.saveMnRuntimeState = () => {
-    const payload = {
-      queue: BB.mn.queue.slice(0, 60),
-      lastRegisteredKey: BB.mn.lastRegisteredKey || "",
-      lastStatusText: BB.mn.lastStatusText || "",
-      savedAtMs: Date.now()
-    };
-    try {
-      localStorage.setItem("blitzMnRuntimeBackup", JSON.stringify(payload));
-    } catch (e) {}
-    chrome.storage.local.set({ blitzMnRuntimeState: payload });
-  };
-
-  BB.clearMnRuntimeState = () => {
-    try {
-      localStorage.removeItem("blitzMnRuntimeBackup");
-    } catch (e) {}
-    chrome.storage.local.remove("blitzMnRuntimeState");
-  };
-
-  BB.resetMnMachine = (reasonText = "Aguardando número 1 a 14...", clearStorage = true) => {
-    BB.mn.queue = [];
-    BB.mn.lastRegisteredKey = "";
-    BB.mn.lastStatusText = reasonText;
-    if (clearStorage) BB.clearMnRuntimeState();
-    if (typeof BB.renderMnPanelUI === "function") BB.renderMnPanelUI();
-  };
-
-  BB.restoreMnRuntimeState = (savedRuntime) => {
-    let src = savedRuntime || null;
-    if (!src) {
-      try {
-        const raw = localStorage.getItem("blitzMnRuntimeBackup");
-        if (raw) src = JSON.parse(raw);
-      } catch (e) {}
-    }
-    if (!src || typeof src !== "object" || !Array.isArray(src.queue)) return false;
-
-    const ageMs = Date.now() - (Number(src.savedAtMs) || 0);
-    if (ageMs > 30 * 60 * 1000) return false;
-
-    BB.mn.queue = src.queue.filter(item => item && Number(item.remainingShots) > 0);
-    BB.mn.lastRegisteredKey = src.lastRegisteredKey || "";
-    BB.mn.lastStatusText = src.lastStatusText || `Fila restaurada (${BB.mn.queue.length} sinal(is))`;
-    if (typeof BB.renderMnPanelUI === "function") BB.renderMnPanelUI();
-    return BB.mn.queue.length > 0;
-  };
-
-  BB.renderMnPanelUI = () => {
-    const bar = document.getElementById("bb-mn-bar");
-    const countEl = document.getElementById("bb-mn-queue-count");
-    const listEl = document.getElementById("bb-mn-queue-list");
-    const statusEl = document.getElementById("bb-mn-status-txt");
-    if (!bar) return;
-
-    if (!BB.state.mnMode) {
-      bar.style.display = "none";
-      return;
-    }
-
-    bar.style.display = "block";
-    const maxG = BB.getMnMaxGale();
-    const activeItems = BB.mn.queue.slice().sort((a, b) => a.remainingShots - b.remainingShots);
-
-    if (countEl) countEl.textContent = `${activeItems.length} na fila • G${maxG}`;
-
-    if (listEl) {
-      if (activeItems.length === 0) {
-        listEl.innerHTML = `<span class="bb-mn-empty">Nenhum sinal agendado ainda</span>`;
-      } else {
-        const colorName = { A: "Amarelo", P: "Preto" };
-        listEl.innerHTML = activeItems.slice(0, 6).map(item => {
-          const isReadyNow = item.remainingShots <= 1;
-          const badgeCls = item.originColor === "A" ? "A" : "P";
-          const remTxt = isReadyNow ? "AGORA!" : `em ${item.remainingShots} casa(s)`;
-          return `
-            <span class="bb-mn-chip ${badgeCls} ${isReadyNow ? "ready" : ""}" title="Núm ${item.originNum} saiu às ${item.originHourMin} → Conta ${item.shotsAfterOrigin} casa(s) para entrar no ${colorName[item.originColor]}">
-              #${item.originNum} (${item.originHourMin}) → <b>${remTxt}</b>
-            </span>
-          `;
-        }).join("");
-      }
-    }
-
-    if (statusEl) statusEl.textContent = BB.mn.lastStatusText;
-  };
-
-  BB.onMnNewSpin = (lastSpin, spinKey) => {
-    if (!BB.state.mnMode || !lastSpin) return;
-    if (spinKey && spinKey === BB.mn.lastRegisteredKey) return;
-    if (spinKey) BB.mn.lastRegisteredKey = spinKey;
-
-    for (let i = 0; i < BB.mn.queue.length; i++) {
-      BB.mn.queue[i].remainingShots = Math.max(0, (Number(BB.mn.queue[i].remainingShots) || 0) - 1);
-    }
-
-    const numVal = parseInt(lastSpin.num, 10);
-    const color = lastSpin.color;
-    const colorName = { A: "AMARELO", P: "PRETO" };
-
-    if (!isNaN(numVal) && numVal >= 1 && numVal <= 14 && (color === "A" || color === "P")) {
-      let minuteNum = parseInt(lastSpin.mm, 10);
-      let hourMinStr = lastSpin.hourMin;
-      if (isNaN(minuteNum)) {
-        const now = new Date();
-        minuteNum = now.getMinutes();
-        hourMinStr = `${String(now.getHours()).padStart(2, "0")}:${String(minuteNum).padStart(2, "0")}`;
-      }
-
-      const shotsAfterOrigin = minuteNum === 0 ? 1 : minuteNum;
-
-      BB.mn.queue.push({
-        id: Date.now() + Math.floor(Math.random() * 100000),
-        originNum: numVal,
-        originColor: color,
-        originHourMin: hourMinStr || "--:--",
-        minuteNum,
-        shotsAfterOrigin,
-        remainingShots: shotsAfterOrigin,
-        createdAtMs: Date.now()
-      });
-
-      const slotDesc = minuteNum === 0
-        ? "min :00 → entra na próxima rodada"
-        : `${minuteNum} casas (inclusivo) → faltam ${shotsAfterOrigin}`;
-      BB.mn.lastStatusText = `🔢 Núm ${numVal} (${colorName[color]}) às ${hourMinStr} [${slotDesc}]`;
-    } else if (BB.mn.queue.length > 0) {
-      const nextItem = BB.mn.queue.slice().sort((a, b) => a.remainingShots - b.remainingShots)[0];
-      BB.mn.lastStatusText = `⏳ Próximo: #${nextItem.originNum} (${colorName[nextItem.originColor]}) em ${nextItem.remainingShots} casa(s)`;
-    } else {
-      BB.mn.lastStatusText = "Aguardando número 1 a 14...";
-    }
-
-    BB.saveMnRuntimeState();
-    BB.renderMnPanelUI();
-  };
-
-  BB.popMnReadyEntry = () => {
-    if (!BB.state.mnMode || BB.mn.queue.length === 0) return null;
-
-    const dueItems = BB.mn.queue.filter(item => Number(item.remainingShots) <= 0);
-    if (dueItems.length === 0) return null;
-
-    BB.mn.queue = BB.mn.queue.filter(item => Number(item.remainingShots) > 0);
-    BB.saveMnRuntimeState();
-    BB.renderMnPanelUI();
-
-    const distinctColors = new Set(dueItems.map(x => x.originColor));
-    if (distinctColors.size > 1) {
-      const names = dueItems.map(x => `#${x.originNum}(${x.originColor})`).join(" vs ");
-      BB.mn.lastStatusText = `⚠️ Conflito no mesmo slot (${names}) — entrada pulada`;
-      BB.renderMnPanelUI();
-      return { conflict: true, reason: names };
-    }
-
-    const chosenColor = dueItems[0].originColor;
-    const colorName = { A: "Amarelo", P: "Preto" };
-    const tags = dueItems.map(x => `#${x.originNum}@${x.originHourMin}(+${x.shotsAfterOrigin})`).join(", ");
-
-    BB.mn.lastStatusText = `🎯 Disparando ${colorName[chosenColor]} [${tags}]`;
-    BB.renderMnPanelUI();
-
+    // CASO 3: Errou cor e número — recalibra equilíbrio e pesos
+    p.weights.frequencyBalance = Math.min(2.6, p.weights.frequencyBalance + 0.10);
+    p.weights.timeHarmonic = Math.max(0.6, p.weights.timeHarmonic - 0.05);
+    p.learningScore = Math.max(10, Math.min(100, Math.round(p.learningScore + 1)));
+    BB.savePredictorState();
     return {
-      conflict: false,
-      target: chosenColor,
-      label: `🔢 M-N ${tags} → ${colorName[chosenColor]}`,
-      items: dueItems
+      type: "MISS",
+      msg: `↻ SAIU ${realNum} (${realColor === "A" ? "AMARELO" : realColor === "P" ? "PRETO" : "BRANCO"}) • AJUSTANDO PESOS`
     };
   };
 
-  // =========================================================================
-  // MÓDULO 4: IA E-S (P+21 -> AMARELO | A+21 -> PRETO | GALE SEGUE FLUXO)
-  // =========================================================================
-  BB.es = {
-    lastStatusText: "Aguardando P+21 (→Amarelo) ou A+21 (→Preto)..."
+  BB.savePredictorState = () => {
+    const p = BB.predictor;
+    const payload = {
+      genCounts: p.genCounts,
+      exactHits: p.exactHits,
+      colorHits: p.colorHits,
+      totalEvaluated: p.totalEvaluated,
+      learningScore: Math.min(100, Math.max(10, Number(p.learningScore) || 10)),
+      weights: p.weights,
+      learnedDeltas: p.learnedDeltas,
+      learnedNumberBoost: p.learnedNumberBoost
+    };
+    try {
+      localStorage.setItem("blitzPredictorLearningV1", JSON.stringify(payload));
+    } catch (e) {}
+    chrome.storage.local.set({ blitzPredictorLearning: payload });
   };
 
-  BB.getEsMaxGale = () => {
-    const v = parseInt(BB.state.esMaxGale, 10);
-    if (isNaN(v)) return 2;
-    return Math.min(5, Math.max(0, v));
-  };
-
-  BB.resetEsMachine = (reasonText = "Aguardando P+21 (→Amarelo) ou A+21 (→Preto)...") => {
-    BB.es.lastStatusText = reasonText;
-    if (typeof BB.renderEsPanelUI === "function") BB.renderEsPanelUI();
-  };
-
-  BB.renderEsPanelUI = () => {
-    const bar = document.getElementById("bb-es-bar");
-    const statusEl = document.getElementById("bb-es-status-txt");
-    const pillEl = document.getElementById("bb-es-phase-pill");
-    if (!bar) return;
-
-    if (!BB.state.esMode) {
-      bar.style.display = "none";
-      return;
+  BB.loadPredictorState = (saved) => {
+    let src = saved || null;
+    if (!src) {
+      try {
+        const raw = localStorage.getItem("blitzPredictorLearningV1");
+        if (raw) src = JSON.parse(raw);
+      } catch (e) {}
     }
-
-    bar.style.display = "block";
-    const maxG = BB.getEsMaxGale();
-    if (pillEl) {
-      pillEl.textContent = `💠 P+21 → AMARELO | A+21 → PRETO (G${maxG})`;
+    if (!src || typeof src !== "object") return;
+    const p = BB.predictor;
+    if (src.genCounts) p.genCounts = { ...p.genCounts, ...src.genCounts };
+    if (typeof src.exactHits === "number") p.exactHits = src.exactHits;
+    if (typeof src.colorHits === "number") p.colorHits = src.colorHits;
+    if (typeof src.totalEvaluated === "number") p.totalEvaluated = src.totalEvaluated;
+    if (typeof src.learningScore === "number") {
+      p.learningScore = Math.min(100, Math.max(10, src.learningScore));
     }
-    if (statusEl) {
-      statusEl.textContent = BB.es.lastStatusText;
-    }
-  };
-
-  BB.getEsSignalAtCurrentSlot = (historyNewestFirst) => {
-    if (!BB.state.esMode || !Array.isArray(historyNewestFirst) || historyNewestFirst.length < 20) {
-      return null;
-    }
-    const anchorSpin = historyNewestFirst[19];
-    if (!anchorSpin) return null;
-
-    if (anchorSpin.color === "P") {
-      return {
-        target: "A",
-        anchorColor: "P",
-        anchorNum: anchorSpin.num,
-        anchorHourMin: anchorSpin.hourMin || "--:--",
-        label: `💠 E-S P+21 (#${anchorSpin.num}@${anchorSpin.hourMin || "--:--"}) → Amarelo`
-      };
-    }
-
-    if (anchorSpin.color === "A") {
-      return {
-        target: "P",
-        anchorColor: "A",
-        anchorNum: anchorSpin.num,
-        anchorHourMin: anchorSpin.hourMin || "--:--",
-        label: `💠 E-S A+21 (#${anchorSpin.num}@${anchorSpin.hourMin || "--:--"}) → Preto`
-      };
-    }
-
-    return null;
+    if (src.weights) p.weights = { ...p.weights, ...src.weights };
+    if (src.learnedDeltas) p.learnedDeltas = { ...src.learnedDeltas };
+    if (src.learnedNumberBoost) p.learnedNumberBoost = { ...src.learnedNumberBoost };
   };
 })();
