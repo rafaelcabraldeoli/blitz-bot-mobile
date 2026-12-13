@@ -302,17 +302,49 @@
     }
   } catch (e) {}
 
-  // =========================================================================
-  // MOTOR PREDITIVO ADAPTATIVO (0=BRANCO, 1..7=AMARELO, 8..14=PRETO)
-  // =========================================================================
   const BB = (window.BlitzBot = {
     active: true,
     isMobileScript: !!window.__bbMobileLoaded,
     officialBlitzList: [],
+    betHistoryLogs: [],
+    lastRenderedStonesHash: "",
+    historyModalOpen: false,
+    betLogsModalOpen: false,
+    shareModalOpen: false,
+    editingTriggerId: null,
     lastStorageSaveMs: 0,
 
     state: {
-      running: false
+      running: false,
+      horizontal: true,
+      compactMode: false,
+      theme: "blue",
+      infinityMode: false,
+      algoMode: false,
+      algoMaxGale: 1,
+      betColorVal: 2.0,
+      betWhiteVal: 1.0,
+      coverWhite: true,
+      galeMult: 2.0,
+      stopWin: 50.0,
+      stopLoss: 30.0,
+      scheduledStartEnabled: false,
+      scheduledStartTime: "14:00",
+      scheduledStopEnabled: false,
+      scheduledStopTime: "18:00",
+      autoRestartEnabled: false,
+      autoRestartDelay: "2",
+      restartOnStopLoss: false,
+      autoWithdrawOnWin: true,
+      withdrawMode: "percent",
+      withdrawValue: 75,
+      newTriggerGale: 1,
+      customWidth: null,
+      customHeight: null,
+      triggers: [
+        { id: 1, type: "seq", pattern: "A,P,P", target: "P", maxGale: 1, active: true },
+        { id: 2, type: "min", pattern: "01,03,07", target: "B", maxGale: 1, active: true }
+      ]
     },
 
     auth: {
@@ -322,108 +354,115 @@
       reason: "AGUARDANDO PAINEL FLUSHTIME..."
     },
 
-    // Estado do algoritmo preditivo e aprendizado contínuo
-    predictor: {
-      currentNum: null,         // 0..14
-      currentColor: "",         // "A", "P", "B"
-      generatedAtMs: 0,
-      lastFeatures: null,       // Fatores usados para chegar no número atual
-      evaluatedThisPrediction: false,
-      lastProcessedSpinKey: "",
-
-      // Estatísticas geradas pelo algoritmo (para manter ~47% A, ~47% P, ~6% B e 50/50 par/ímpar)
-      genCounts: { A: 0, P: 0, B: 0, even: 0, odd: 0, total: 0 },
-
-      // Desempenho real contra a Blitz e Aprendizado (10% a 100%)
-      exactHits: 0,
-      colorHits: 0,
-      totalEvaluated: 0,
-      learningScore: 10,        // Começa em 10% e sobe até 100%
-
-      // Pesos aprendidos a partir de acertos exatos (ex: previu 6 e saiu 6)
-      weights: {
-        timeHarmonic: 1.0,      // Influência de hora/minuto/segundo do timestamp
-        parityMirror: 1.0,      // Influência da paridade da última pedra real
-        deltaStep: 1.0,         // Influência da diferença numérica recente
-        frequencyBalance: 1.0   // Influência do equilíbrio paralelo Preto/Amarelo + 6% Branco
-      },
-      learnedDeltas: {},        // Mapa de deslocamentos que geraram acertos exatos (ex: "+3": 2.4)
-      learnedNumberBoost: {}    // Reforço por número quando o padrão temporal se repete
+    session: {
+      profit: 0,
+      peakProfit: 0,
+      wins: 0,
+      losses: 0,
+      lastProcessedKey: "",
+      lastBetRoundKey: "",
+      lastBetTimestampMs: 0,
+      activeBet: null,
+      carryoverGaleLevel: 0,
+      betPlacedThisRound: false,
+      isExecuting: false,
+      isWithdrawing: false,
+      scheduledStartTargetMs: 0,
+      scheduledStopTargetMs: 0,
+      scheduledRestartAtMs: 0,
+      scheduledReason: "",
+      roundOpenedAtMs: 0,
+      wasBettingOpen: false,
+      slotEntriesCount: {}
     }
   });
 
-  BB.getColorForNumber = (n) => {
-    const num = Number(n);
-    if (num === 0) return "B";
-    if (num >= 1 && num <= 7) return "A";
-    return "P";
+  // =========================================================================
+  // MÓDULO ÚNICO: ALGORITMO PREDITIVO POR GIRO REAL (0=BRANCO, 1..7=AMARELO, 8..14=PRETO)
+  // =========================================================================
+  BB.algo = {
+    currentNum: null,
+    currentColor: "",
+    lastFeatures: null,
+    evaluatedThisPrediction: false,
+    pendingBetSignal: false,
+    genCounts: { A: 0, P: 0, B: 0, even: 0, odd: 0, total: 0 },
+    exactHits: 0,
+    colorHits: 0,
+    totalEvaluated: 0,
+    learningScore: 10,
+    weights: {
+      timeHarmonic: 1.0,
+      parityMirror: 1.0,
+      deltaStep: 1.0,
+      frequencyBalance: 1.0
+    },
+    learnedDeltas: {},
+    learnedNumberBoost: {},
+    lastStatusText: "Aguardando iniciar..."
   };
 
-  // Semente determinística-caótica modulada por Hora, Minuto, Segundo e Timestamp
+  BB.getAlgoMaxGale = () => {
+    const v = parseInt(BB.state.algoMaxGale, 10);
+    if (isNaN(v)) return 1;
+    return Math.min(5, Math.max(0, v));
+  };
+
   BB.computeTemporalEntropy = (tsMs) => {
     const d = new Date(tsMs);
     const h = d.getHours();
     const m = d.getMinutes();
     const s = d.getSeconds();
-    const bucket30s = Math.floor(tsMs / 30000);
+    const tick = Math.floor(tsMs / 1000);
 
-    // Mistura não-linear usando hora, minuto, segundo e o bloco de 30s
-    let x = ((h + 1) * 73856093) ^ ((m + 1) * 19349663) ^ ((s + 1) * 83492791) ^ (bucket30s * 2654435761);
+    let x = ((h + 1) * 73856093) ^ ((m + 1) * 19349663) ^ ((s + 1) * 83492791) ^ (tick * 2654435761);
     x = Math.imul(x ^ (x >>> 15), 2246822507);
     x = Math.imul(x ^ (x >>> 13), 3266489909);
     const u01 = ((x ^ (x >>> 16)) >>> 0) / 4294967296;
 
-    return { h, m, s, bucket30s, u01 };
+    return { h, m, s, u01 };
   };
 
-  // Gera o próximo número (0..14) respeitando:
-  // - 6% Branco (0) e 94% divididos quase paralelamente entre Amarelo (1..7) e Preto (8..14)
-  // - Par e Ímpar divididos igualmente entre as cores
-  // - Interferência direta de Hora, Minuto e Segundo do timestamp atual
-  // - Reforço dos padrões aprendidos quando o algoritmo acerta o número em cheio
-  BB.generateNextPrediction = (nowMs = Date.now()) => {
-    const p = BB.predictor;
+  // Gera o próximo sinal X; ele permanece ativo até validar com o resultado real da Blitz
+  BB.generateNextAlgoPrediction = (nowMs = Date.now()) => {
+    const p = BB.algo;
     const temp = BB.computeTemporalEntropy(nowMs);
     const totalGen = p.genCounts.total;
 
-    // 1. Define a cor alvo mantendo Branco em ~6% e Amarelo/Preto paralelos (~47% cada)
     const whiteRatio = totalGen > 0 ? (p.genCounts.B / totalGen) : 0;
     const yellowRatio = totalGen > 0 ? (p.genCounts.A / totalGen) : 0.47;
     const blackRatio = totalGen > 0 ? (p.genCounts.P / totalGen) : 0.47;
 
-    // Probabilidade dinâmica do Branco ajustada ao redor de 6% (0.06)
     let whiteProb = 0.06 + ((0.06 - whiteRatio) * 0.45);
     whiteProb = Math.min(0.11, Math.max(0.02, whiteProb));
 
-    // Combina entropia temporal (hora/minuto/segundo) com leve ruído
     const colorRoll = ((temp.u01 * 0.72) + (Math.random() * 0.28)) % 1;
 
     let chosenColor = "A";
     if (colorRoll < whiteProb && totalGen >= 3) {
       chosenColor = "B";
     } else {
-      // Equilíbrio paralelo entre Amarelo e Preto
-      const diffAP = yellowRatio - blackRatio; // positivo = saiu mais Amarelo; negativo = saiu mais Preto
+      const diffAP = yellowRatio - blackRatio;
       const yellowThreshold = 0.50 - (diffAP * 0.85 * p.weights.frequencyBalance);
       const apRoll = (((temp.h * 17 + temp.m * 31 + temp.s * 13) % 100) / 100 * 0.55) + (Math.random() * 0.45);
       chosenColor = apRoll < yellowThreshold ? "A" : "P";
     }
 
-    // 2. Se for Branco, o número é 0
     if (chosenColor === "B") {
       p.genCounts.B++;
       p.genCounts.even++;
       p.genCounts.total++;
       p.currentNum = 0;
       p.currentColor = "B";
-      p.generatedAtMs = nowMs;
       p.evaluatedThisPrediction = false;
+      p.pendingBetSignal = true;
       p.lastFeatures = { h: temp.h, m: temp.m, s: temp.s, parity: "EVEN", deltaUsed: 0, color: "B", num: 0 };
-      BB.savePredictorState();
+      p.lastStatusText = `⚪ Sinal ativo: 0 (Branco) • Aguardando resultado...`;
+      BB.saveAlgoLearningState();
+      BB.renderAlgoPanelUI();
       return { num: 0, color: "B" };
     }
 
-    // 3. Para Amarelo (1..7) ou Preto (8..14): divide Par e Ímpar igualmente (50% / 50%)
     const candidates = chosenColor === "A" ? [1, 2, 3, 4, 5, 6, 7] : [8, 9, 10, 11, 12, 13, 14];
     const evenRatio = totalGen > 0 ? (p.genCounts.even / totalGen) : 0.5;
     const preferEven = evenRatio < 0.50;
@@ -432,7 +471,6 @@
     const lastRealNum = lastRealSpin ? Number(lastRealSpin.num) : ((temp.m + temp.s) % 15);
     const lastRealParityEven = (lastRealNum % 2 === 0);
 
-    // Pontua cada candidato da cor escolhida usando hora, minuto, segundo, paridade e aprendizado
     let bestNum = candidates[0];
     let bestScore = -Infinity;
     let chosenDelta = 0;
@@ -441,15 +479,12 @@
       const isEven = (cand % 2 === 0);
       let score = 0;
 
-      // Equilíbrio 50/50 entre pares e ímpares
       if (isEven === preferEven) score += 2.2;
 
-      // Interferência da Hora, Minuto e Segundo do timestamp atual
       const timeFormula = ((temp.h * 3) + (temp.m * 7) + (temp.s * 11) + cand) % 14;
       const harmonicMatch = 1 - (Math.abs(timeFormula - cand) / 14);
       score += harmonicMatch * 2.5 * p.weights.timeHarmonic;
 
-      // Relação com a última pedra real da Blitz (paridade e deslocamento)
       if (isEven === lastRealParityEven) {
         score += 0.9 * p.weights.parityMirror;
       }
@@ -457,11 +492,9 @@
       const learnedBoost = Number(p.learnedDeltas[String(delta)]) || 0;
       score += learnedBoost * p.weights.deltaStep;
 
-      // Reforço direto se este número já acertou em cheio em condições semelhantes
       const numBoost = Number(p.learnedNumberBoost[String(cand)]) || 0;
       score += numBoost * 0.6;
 
-      // Micro-variação controlada pelo timestamp para evitar repetição travada
       const jitter = (((temp.s + cand * 19 + temp.m * 5) % 29) / 29) * 1.15 + (Math.random() * 0.65);
       score += jitter;
 
@@ -479,8 +512,8 @@
 
     p.currentNum = bestNum;
     p.currentColor = chosenColor;
-    p.generatedAtMs = nowMs;
     p.evaluatedThisPrediction = false;
+    p.pendingBetSignal = true;
     p.lastFeatures = {
       h: temp.h,
       m: temp.m,
@@ -491,17 +524,20 @@
       num: bestNum
     };
 
-    BB.savePredictorState();
+    const colorName = chosenColor === "A" ? "Amarelo" : "Preto";
+    p.lastStatusText = `🎯 Sinal ativo: ${bestNum} (${colorName}) • Aguardando resultado...`;
+    BB.saveAlgoLearningState();
+    BB.renderAlgoPanelUI();
     return { num: bestNum, color: chosenColor };
   };
 
-  // Avalia a previsão atual contra o resultado real da Blitz e aperfeiçoa os pesos
-  BB.evaluateAgainstRealSpin = (realSpin) => {
-    const p = BB.predictor;
-    if (!realSpin || p.currentNum === null || p.evaluatedThisPrediction) return null;
+  // Valida o sinal X contra a pedra real saída no histórico e aperfeiçoa os pesos
+  BB.evaluateAlgoAgainstRealSpin = (realSpin) => {
+    const p = BB.algo;
+    if (!BB.state.algoMode || !realSpin || p.currentNum === null || p.evaluatedThisPrediction) return null;
 
     const realNum = Number(realSpin.num);
-    const realColor = realSpin.color || BB.getColorForNumber(realNum);
+    const realColor = realSpin.color;
     if (isNaN(realNum) || !realColor) return null;
 
     p.evaluatedThisPrediction = true;
@@ -510,12 +546,10 @@
     const predNum = Number(p.currentNum);
     const predColor = p.currentColor;
 
-    // CASO 1: Acertou o número em cheio (ex: gerou 6 e saiu 6)
     if (predNum === realNum) {
       p.exactHits++;
       p.colorHits++;
 
-      // Avalia como chegou a essa conclusão e reforça os parâmetros vencedores para repetir o padrão
       p.weights.timeHarmonic = Math.min(2.8, p.weights.timeHarmonic + 0.18);
       p.weights.deltaStep = Math.min(2.8, p.weights.deltaStep + 0.22);
       p.weights.parityMirror = Math.min(2.5, p.weights.parityMirror + 0.12);
@@ -527,20 +561,16 @@
       const nKey = String(realNum);
       p.learnedNumberBoost[nKey] = Math.min(3.5, (Number(p.learnedNumberBoost[nKey]) || 0) + 0.45);
 
-      // Sobe a barra de aprendizado (10% a 100%)
       p.learningScore = Math.min(100, Math.round(p.learningScore + 9));
-      BB.savePredictorState();
-      return {
-        type: "EXACT",
-        msg: `🎯 CRAVOU O ${realNum}! PADRÃO REFORÇADO (${p.learningScore}%)`
-      };
+      p.lastStatusText = `🎯 CRAVOU O ${realNum}! Padrão reforçado (${p.learningScore}%)`;
+      BB.saveAlgoLearningState();
+      BB.renderAlgoPanelUI();
+      return p.lastStatusText;
     }
 
-    // CASO 2: Acertou a cor (ex: gerou 6 e saiu 4), mas o objetivo é cravar o número exato
     if (predColor === realColor) {
       p.colorHits++;
 
-      // Ajusta o deslocamento numérico e paridade para aproximar o número exato
       const diffNum = realNum - predNum;
       const fixKey = String((p.lastFeatures?.deltaUsed || 0) + diffNum);
       p.learnedDeltas[fixKey] = Math.min(3.5, (Number(p.learnedDeltas[fixKey]) || 0) + 0.30);
@@ -550,28 +580,99 @@
       }
       p.weights.timeHarmonic = Math.min(2.6, p.weights.timeHarmonic + 0.06);
 
-      // Incremento moderado na barra de aprendizado (10% a 100%)
       p.learningScore = Math.min(100, Math.round(p.learningScore + 3));
-      BB.savePredictorState();
-      return {
-        type: "COLOR",
-        msg: `✅ ACERTOU COR (PREVIU ${predNum}, SAIU ${realNum}) • CALIBRANDO NÚMERO`
-      };
+      p.lastStatusText = `✅ Acertou cor (previu ${predNum}, saiu ${realNum}) • Calibrando número`;
+      BB.saveAlgoLearningState();
+      BB.renderAlgoPanelUI();
+      return p.lastStatusText;
     }
 
-    // CASO 3: Errou cor e número — recalibra equilíbrio e pesos
     p.weights.frequencyBalance = Math.min(2.6, p.weights.frequencyBalance + 0.10);
     p.weights.timeHarmonic = Math.max(0.6, p.weights.timeHarmonic - 0.05);
     p.learningScore = Math.max(10, Math.min(100, Math.round(p.learningScore + 1)));
-    BB.savePredictorState();
+    p.lastStatusText = `↻ Saiu ${realNum} • Recalibrando pesos (${p.learningScore}%)`;
+    BB.saveAlgoLearningState();
+    BB.renderAlgoPanelUI();
+    return p.lastStatusText;
+  };
+
+  BB.getAlgoReadyEntry = () => {
+    const p = BB.algo;
+    if (!BB.state.algoMode || !p.pendingBetSignal || !p.currentColor || p.currentNum === null) return null;
+    p.pendingBetSignal = false;
+    const colorName = p.currentColor === "B" ? "Branco" : p.currentColor === "A" ? "Amarelo" : "Preto";
     return {
-      type: "MISS",
-      msg: `↻ SAIU ${realNum} (${realColor === "A" ? "AMARELO" : realColor === "P" ? "PRETO" : "BRANCO"}) • AJUSTANDO PESOS`
+      target: p.currentColor,
+      label: `🎯 ALGO #${p.currentNum} → ${colorName}`
     };
   };
 
-  BB.savePredictorState = () => {
-    const p = BB.predictor;
+  BB.renderAlgoPanelUI = () => {
+    const card = document.getElementById("bb-algo-card");
+    if (!card) return;
+
+    if (!BB.state.algoMode) {
+      card.style.display = "none";
+      return;
+    }
+
+    card.style.display = "block";
+    const p = BB.algo;
+
+    const stageEl = document.getElementById("bb-orb-stage");
+    const orbEl = document.getElementById("bb-number-orb");
+    const numEl = document.getElementById("bb-orb-num");
+    const colorBadgeEl = document.getElementById("bb-algo-color-badge");
+    const pctEl = document.getElementById("bb-learn-pct");
+    const fillEl = document.getElementById("bb-learn-fill");
+    const statsEl = document.getElementById("bb-algo-mini-stats");
+    const subEl = document.getElementById("bb-algo-subtxt");
+
+    if (stageEl) {
+      stageEl.style.borderColor = p.currentColor === "A"
+        ? "rgba(250, 204, 21, 0.8)"
+        : p.currentColor === "B"
+          ? "rgba(255, 255, 255, 0.9)"
+          : p.currentColor === "P"
+            ? "rgba(148, 163, 184, 0.75)"
+            : "rgba(0, 240, 255, 0.45)";
+    }
+
+    if (orbEl) {
+      orbEl.classList.remove("A", "P", "B");
+      if (p.currentColor) orbEl.classList.add(p.currentColor);
+    }
+
+    if (numEl) numEl.textContent = p.currentNum !== null ? String(p.currentNum) : "--";
+
+    if (colorBadgeEl) {
+      if (!p.currentColor || p.currentNum === null) colorBadgeEl.textContent = "AGUARDANDO";
+      else if (p.currentColor === "B") colorBadgeEl.textContent = "⚪ BRANCO (0)";
+      else if (p.currentColor === "A") colorBadgeEl.textContent = `🟡 AMARELO (${p.currentNum % 2 === 0 ? "PAR" : "ÍMPAR"})`;
+      else colorBadgeEl.textContent = `⚫ PRETO (${p.currentNum % 2 === 0 ? "PAR" : "ÍMPAR"})`;
+    }
+
+    const pct = Math.min(100, Math.max(10, Number(p.learningScore) || 10));
+    if (pctEl) {
+      pctEl.textContent = `${pct}%`;
+      pctEl.classList.toggle("optimal", pct >= 100);
+    }
+    if (fillEl) fillEl.style.width = `${pct}%`;
+
+    if (statsEl) {
+      const tot = p.genCounts.total || 1;
+      const pctA = Math.round((p.genCounts.A / tot) * 100);
+      const pctP = Math.round((p.genCounts.P / tot) * 100);
+      const pctB = Math.round((p.genCounts.B / tot) * 100);
+      const balStr = p.genCounts.total > 0 ? `${pctA}/${pctP}/${pctB}%` : "47/47/6%";
+      statsEl.innerHTML = `<span>Exatos: <b style="color:#4ade80;">${p.exactHits}</b> | Cor: <b style="color:#38bdf8;">${p.colorHits}</b></span><span>${balStr}</span>`;
+    }
+
+    if (subEl) subEl.textContent = p.lastStatusText;
+  };
+
+  BB.saveAlgoLearningState = () => {
+    const p = BB.algo;
     const payload = {
       genCounts: p.genCounts,
       exactHits: p.exactHits,
@@ -588,7 +689,7 @@
     chrome.storage.local.set({ blitzPredictorLearning: payload });
   };
 
-  BB.loadPredictorState = (saved) => {
+  BB.loadAlgoLearningState = (saved) => {
     let src = saved || null;
     if (!src) {
       try {
@@ -597,7 +698,7 @@
       } catch (e) {}
     }
     if (!src || typeof src !== "object") return;
-    const p = BB.predictor;
+    const p = BB.algo;
     if (src.genCounts) p.genCounts = { ...p.genCounts, ...src.genCounts };
     if (typeof src.exactHits === "number") p.exactHits = src.exactHits;
     if (typeof src.colorHits === "number") p.colorHits = src.colorHits;
