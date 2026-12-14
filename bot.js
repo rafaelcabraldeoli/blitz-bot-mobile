@@ -53,15 +53,15 @@
   };
 
   BB.mapServerColor = (c, roll) => {
+    const n = Number(roll);
+    if (roll !== undefined && roll !== null && roll !== "" && !isNaN(n) && n >= 0 && n <= 14) {
+      if (n === 0) return "B";
+      if (n >= 1 && n <= 7) return "A";
+      return "P";
+    }
     if (c === 1 || c === "red" || c === "yellow" || c === "A") return "A";
     if (c === 2 || c === "black" || c === "P") return "P";
     if (c === 0 || c === "white" || c === "B") return "B";
-    const n = Number(roll);
-    if (!isNaN(n)) {
-      if (n === 0) return "B";
-      if (n >= 1 && n <= 7) return "A";
-      if (n >= 8 && n <= 14) return "P";
-    }
     return "";
   };
 
@@ -81,13 +81,19 @@
     const domList = [];
     for (let i = 0; i < Math.min(boxes.length, 20); i++) {
       const box = boxes[i];
-      let color = "";
-      if (box.classList.contains("red")) color = "A";
-      else if (box.classList.contains("black")) color = "P";
-      else if (box.classList.contains("white") || box.querySelector("svg")) color = "B";
-
       const numEl = box.querySelector(".number");
-      let num = numEl ? numEl.textContent.trim() : (color === "B" ? "0" : "");
+      let rawNum = numEl ? numEl.textContent.trim() : "";
+      let color = "";
+
+      if (rawNum !== "" && !isNaN(Number(rawNum))) {
+        color = BB.mapServerColor(null, Number(rawNum));
+      } else {
+        if (box.classList.contains("red") || box.classList.contains("yellow")) color = "A";
+        else if (box.classList.contains("black")) color = "P";
+        else if (box.classList.contains("white") || box.querySelector("svg")) color = "B";
+      }
+
+      let num = rawNum || (color === "B" ? "0" : "");
       if (color === "B" && !num) num = "0";
       if (color) {
         domList.push({
@@ -211,6 +217,12 @@
       if (merged.length > 600) merged.length = 600;
       BB.officialBlitzList = merged;
 
+      if (typeof BB.computeRealtimeBlitzPatterns === "function") {
+        BB.computeRealtimeBlitzPatterns(BB.officialBlitzList);
+        if (typeof BB.renderAlgoritmoCardUI === "function") BB.renderAlgoritmoCardUI();
+        if (typeof BB.renderAlgoritmo2CardUI === "function") BB.renderAlgoritmo2CardUI();
+      }
+
       if (BB.historyModalOpen && typeof BB.render600HistoryGrid === "function") {
         BB.render600HistoryGrid();
       }
@@ -230,8 +242,13 @@
   };
 
   window.addEventListener("message", (event) => {
-    if (!event || !event.data || event.data.type !== "BLITZ_OFFICIAL_HISTORY_LIST") return;
-    BB.mergeOfficialRecords(event.data.records);
+    if (!event || !event.data) return;
+    if (event.data.type === "BLITZ_OFFICIAL_HISTORY_LIST") {
+      BB.mergeOfficialRecords(event.data.records);
+    } else if (event.data.type === "BLITZ_OFFICIAL_PATTERNS_SYNC" && typeof BB.applyOfficialBlitzPatterns === "function") {
+      BB.applyOfficialBlitzPatterns(event.data.patterns);
+      if (typeof BB.renderAlgoritmo2CardUI === "function") BB.renderAlgoritmo2CardUI();
+    }
   });
 
   BB.directPollLatestRecords = async () => {
@@ -528,20 +545,33 @@
   BB.humanClick = (el) => new Promise((resolve) => {
     if (!el) return resolve(false);
     el.style.pointerEvents = "auto";
-    const rect = el.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return resolve(false);
+    let rect = el.getBoundingClientRect();
+    let clickTarget = el;
 
-    const x = rect.left + rect.width / 2;
-    const y = rect.top + rect.height / 2;
+    if ((rect.width <= 0 || rect.height <= 0) && el.parentElement) {
+      let parent = el.parentElement;
+      for (let i = 0; i < 3 && parent; i++) {
+        const pr = parent.getBoundingClientRect();
+        if (pr.width > 0 && pr.height > 0) {
+          rect = pr;
+          clickTarget = parent;
+          break;
+        }
+        parent = parent.parentElement;
+      }
+    }
+
+    const x = rect.width > 0 ? (rect.left + rect.width / 2) : 0;
+    const y = rect.height > 0 ? (rect.top + rect.height / 2) : 0;
     const base = { bubbles: true, cancelable: true, view: window, clientX: x, clientY: y, button: 0 };
 
-    el.dispatchEvent(new PointerEvent("pointerdown", { ...base, buttons: 1, pointerId: 1, isPrimary: true }));
-    el.dispatchEvent(new MouseEvent("mousedown", { ...base, buttons: 1 }));
+    clickTarget.dispatchEvent(new PointerEvent("pointerdown", { ...base, buttons: 1, pointerId: 1, isPrimary: true }));
+    clickTarget.dispatchEvent(new MouseEvent("mousedown", { ...base, buttons: 1 }));
     setTimeout(() => {
-      el.dispatchEvent(new PointerEvent("pointerup", { ...base, buttons: 0, pointerId: 1, isPrimary: true }));
-      el.dispatchEvent(new MouseEvent("mouseup", { ...base, buttons: 0 }));
+      clickTarget.dispatchEvent(new PointerEvent("pointerup", { ...base, buttons: 0, pointerId: 1, isPrimary: true }));
+      clickTarget.dispatchEvent(new MouseEvent("mouseup", { ...base, buttons: 0 }));
       if (typeof el.click === "function") el.click();
-      else el.dispatchEvent(new MouseEvent("click", base));
+      if (clickTarget !== el && typeof clickTarget.click === "function") clickTarget.click();
       resolve(true);
     }, 55);
   });
@@ -696,7 +726,23 @@
 
   BB.findColorButton = (colorCode) => {
     const cls = colorCode === "A" ? ".red" : colorCode === "P" ? ".black" : ".white";
-    return document.querySelector(`#roulette-controller .double-button-wrapper ${cls}, .double-button-wrapper ${cls}`);
+    const direct = document.querySelector(`#roulette-controller .double-button-wrapper ${cls}, .double-button-wrapper ${cls}`);
+    if (direct) return direct;
+
+    if (colorCode === "A") {
+      const yellowAlt = document.querySelector("#roulette-controller .double-button-wrapper .yellow, .double-button-wrapper .yellow");
+      if (yellowAlt) return yellowAlt;
+    }
+
+    const wrapper = document.querySelector("#roulette-controller .double-button-wrapper, .double-button-wrapper");
+    if (!wrapper) return null;
+    const btns = Array.from(wrapper.querySelectorAll("button, [role='button'], > div"));
+    if (btns.length >= 3) {
+      if (colorCode === "A") return btns[0];
+      if (colorCode === "B") return btns[1];
+      if (colorCode === "P") return btns[2];
+    }
+    return null;
   };
 
   BB.findBetActionButton = () => document.querySelector("#roulette-controller .place-bet button, .roulette-bet-cta .place-bet button, .place-bet button");
@@ -706,14 +752,22 @@
     const valStr = Number(val).toFixed(2);
     const valStrComma = valStr.replace(".", ",");
 
+    const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
+
     input.focus();
+    const prevVal = input.value;
+    if (nativeSetter) nativeSetter.call(input, "");
+    else input.value = "";
+    if (input._valueTracker) input._valueTracker.setValue(prevVal);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await BB.sleep(30);
+
     input.select();
     document.execCommand("selectAll", false, null);
     document.execCommand("delete", false, null);
     document.execCommand("insertText", false, valStr);
 
     const lastValue = input.value;
-    const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
     if (nativeSetter) nativeSetter.call(input, valStr);
     else input.value = valStr;
     if (input._valueTracker) input._valueTracker.setValue(lastValue);
@@ -735,13 +789,16 @@
 
   BB.getBettingStatus = () => {
     const betBtn = BB.findBetActionButton();
-    if (!betBtn) return { open: false, hasEnoughTime: false };
+    if (!betBtn) return { open: false, hasEnoughTime: false, waitedOpenDelay: false, elapsedOpenMs: 0 };
     const txt = (betBtn.textContent || "").trim().toLowerCase();
     if (txt.includes("esperando") || txt.includes("girando") || txt.includes("aguarde")) {
-      return { open: false, hasEnoughTime: false };
+      return { open: false, hasEnoughTime: false, waitedOpenDelay: false, elapsedOpenMs: 0 };
     }
     const open = txt.includes("começar") || txt.includes("comecar") || txt.includes("apostar");
-    if (!open) return { open: false, hasEnoughTime: false };
+    if (!open) return { open: false, hasEnoughTime: false, waitedOpenDelay: false, elapsedOpenMs: 0 };
+
+    const elapsedOpenMs = BB.session.roundOpenedAtMs > 0 ? (Date.now() - BB.session.roundOpenedAtMs) : 2000;
+    const waitedOpenDelay = elapsedOpenMs >= 2000;
 
     let remainingSec = null;
     const timerEl = document.querySelector("#roulette-timer, .progress-bar, .time-left");
@@ -750,41 +807,51 @@
       if (m) remainingSec = parseFloat(`${m[1]}.${m[2]}`);
     }
 
-    const minNeededSec = (BB.state.coverWhite && BB.state.betWhiteVal > 0) ? 4.5 : 2.5;
+    const coverActive = document.getElementById("bb-cover-white")?.checked ?? BB.state.coverWhite;
+    const minNeededSec = (coverActive && BB.state.betWhiteVal > 0) ? 2.5 : 1.5;
     if (remainingSec !== null && !isNaN(remainingSec)) {
-      return { open: true, hasEnoughTime: remainingSec >= minNeededSec };
+      return { open: true, hasEnoughTime: remainingSec >= minNeededSec, waitedOpenDelay, elapsedOpenMs };
     }
 
-    const elapsedOpen = BB.session.roundOpenedAtMs > 0 ? (Date.now() - BB.session.roundOpenedAtMs) : 0;
-    return { open: true, hasEnoughTime: elapsedOpen < 11000 };
+    return { open: true, hasEnoughTime: elapsedOpenMs < 13000, waitedOpenDelay, elapsedOpenMs };
   };
 
   BB.isBettingOpen = () => BB.getBettingStatus().open;
 
   BB.executeSingleBetCurrentRound = async (colorCode, amount) => {
-    if (!BB.auth.allowed || Number(amount) <= 0) return false;
+    if (!BB.auth.allowed || Number(amount) <= 0) return { ok: false, reason: "VALOR INVÁLIDO" };
     const input = BB.findAmountInput();
     const colorBtn = BB.findColorButton(colorCode);
     const betBtn = BB.findBetActionButton();
-    if (!input || !colorBtn || !betBtn) return false;
+
+    if (!input) return { ok: false, reason: "CAMPO QUANTIA NÃO ENCONTRADO" };
+    if (!colorBtn) return { ok: false, reason: `BOTÃO ${colorCode} NÃO ENCONTRADO` };
+    if (!betBtn) return { ok: false, reason: "BOTÃO APOSTAR NÃO ENCONTRADO" };
 
     const txt = (betBtn.textContent || "").trim().toLowerCase();
-    if (txt.includes("esperando") || txt.includes("girando") || txt.includes("aguarde")) return false;
+    if (txt.includes("esperando") || txt.includes("girando") || txt.includes("aguarde")) {
+      return { ok: false, reason: "RODADA FECHOU ANTES DA ENTRADA" };
+    }
 
     await BB.humanClick(input);
     await BB.fillInputValue(input, amount);
-    await BB.sleep(160);
+    await BB.sleep(150);
 
     const checkBtn = BB.findBetActionButton();
     const checkTxt = (checkBtn?.textContent || "").trim().toLowerCase();
-    if (!checkBtn || checkTxt.includes("esperando") || checkTxt.includes("girando") || checkTxt.includes("aguarde")) return false;
+    if (!checkBtn || checkTxt.includes("esperando") || checkTxt.includes("girando") || checkTxt.includes("aguarde")) {
+      return { ok: false, reason: "RODADA FECHOU ANTES DA ENTRADA" };
+    }
 
-    await BB.humanClick(BB.findColorButton(colorCode) || colorBtn);
-    await BB.sleep(180);
+    const targetBtn = BB.findColorButton(colorCode) || colorBtn;
+    await BB.humanClick(targetBtn);
+    await BB.sleep(170);
 
     const freshBetBtn = BB.findBetActionButton() || betBtn;
     const finalTxt = (freshBetBtn.textContent || "").trim().toLowerCase();
-    if (finalTxt.includes("esperando") || finalTxt.includes("girando") || finalTxt.includes("aguarde")) return false;
+    if (finalTxt.includes("esperando") || finalTxt.includes("girando") || finalTxt.includes("aguarde")) {
+      return { ok: false, reason: "RODADA FECHOU ANTES DA ENTRADA" };
+    }
 
     try {
       freshBetBtn.removeAttribute("disabled");
@@ -793,50 +860,63 @@
 
     await BB.humanClick(freshBetBtn);
     BB.playBeep(2100, 0.2);
-    return true;
+    return { ok: true, reason: "" };
   };
 
   BB.placeBets = async (target, galeLevel, triggerLabel = "") => {
-    if (!BB.auth.allowed) return false;
+    if (!BB.auth.allowed) return { ok: false, cStake: 0, wStake: 0, coveredWhite: false };
     BB.session.isExecuting = true;
     try {
       const mult = Math.pow(BB.state.galeMult, galeLevel);
-      const colorStake = BB.state.betColorVal * mult;
-      const whiteStake = BB.state.betWhiteVal * mult;
+      const colorStake = Math.round((BB.state.betColorVal * mult) * 100) / 100;
+      const whiteStake = Math.round((BB.state.betWhiteVal * mult) * 100) / 100;
       const infTag = BB.state.infinityMode && galeLevel > 0 ? " ∞" : "";
       const patTag = triggerLabel ? ` [${triggerLabel}]` : "";
+      const coverWhiteActive = document.getElementById("bb-cover-white")?.checked ?? BB.state.coverWhite;
 
       if (target === "B") {
+        if (!coverWhiteActive) {
+          BB.updateStatus(`⚠️ COBERTURA BRANCO DESATIVADA`);
+          return { ok: false, cStake: 0, wStake: 0, coveredWhite: false };
+        }
         BB.updateStatus(`⚪ BRANCO: R$ ${whiteStake.toFixed(2)} (G${galeLevel}${infTag})${patTag}`);
-        const ok = await BB.executeSingleBetCurrentRound("B", whiteStake);
-        if (ok) BB.session.lastBetTimestampMs = Date.now();
-        BB.updateStatus(ok ? `✅ BRANCO APOSTADO: R$ ${whiteStake.toFixed(2)}${patTag}` : `⚠️ RODADA FECHOU ANTES DA ENTRADA`);
-        return ok;
+        const resB = await BB.executeSingleBetCurrentRound("B", whiteStake);
+        if (resB.ok) BB.session.lastBetTimestampMs = Date.now();
+        BB.updateStatus(resB.ok ? `✅ BRANCO APOSTADO: R$ ${whiteStake.toFixed(2)}${patTag}` : `⚠️ ${resB.reason}`);
+        return { ok: resB.ok, cStake: 0, wStake: resB.ok ? whiteStake : 0, coveredWhite: false };
       } else {
         const nomeCor = target === "A" ? "AMARELO" : "PRETO";
         BB.updateStatus(`🎯 ${nomeCor}: R$ ${colorStake.toFixed(2)} (G${galeLevel}${infTag})${patTag}`);
-        const okMain = await BB.executeSingleBetCurrentRound(target, colorStake);
-        if (!okMain) {
-          BB.updateStatus(`⚠️ RODADA FECHOU ANTES DA ENTRADA`);
-          return false;
+        const resMain = await BB.executeSingleBetCurrentRound(target, colorStake);
+        if (!resMain.ok) {
+          BB.updateStatus(`⚠️ ${resMain.reason}`);
+          return { ok: false, cStake: 0, wStake: 0, coveredWhite: false };
         }
         BB.session.lastBetTimestampMs = Date.now();
 
-        if (BB.state.coverWhite && BB.state.betWhiteVal > 0) {
-          BB.updateStatus(`⏳ AGUARDANDO 3s PARA COBRIR BRANCO (R$ ${whiteStake.toFixed(2)})...`);
-          await BB.sleep(3000);
-          const okWhite = await BB.executeSingleBetCurrentRound("B", whiteStake);
-          if (okWhite) {
+        let coveredWhite = false;
+        let actualWhiteStake = 0;
+
+        if (coverWhiteActive && whiteStake > 0) {
+          BB.updateStatus(`⏳ AGUARDANDO 2s PARA COBRIR BRANCO (R$ ${whiteStake.toFixed(2)})...`);
+          await BB.sleep(2000);
+          let resWhite = await BB.executeSingleBetCurrentRound("B", whiteStake);
+          if (!resWhite.ok && BB.isBettingOpen()) {
+            await BB.sleep(350);
+            resWhite = await BB.executeSingleBetCurrentRound("B", whiteStake);
+          }
+          if (resWhite.ok) {
             BB.session.lastBetTimestampMs = Date.now();
+            coveredWhite = true;
+            actualWhiteStake = whiteStake;
             BB.updateStatus(`✅ ${nomeCor} + BRANCO${patTag}`);
           } else {
-            if (BB.session.activeBet) BB.session.activeBet.coverWhite = false;
-            BB.updateStatus(`✅ ${nomeCor} CONFIRMADO${patTag}`);
+            BB.updateStatus(`✅ ${nomeCor} CONFIRMADO (${resWhite.reason})${patTag}`);
           }
         } else {
           BB.updateStatus(`✅ ${nomeCor} CONFIRMADO${patTag}`);
         }
-        return true;
+        return { ok: true, cStake: colorStake, wStake: actualWhiteStake, coveredWhite };
       }
     } finally {
       BB.session.isExecuting = false;
@@ -1182,7 +1262,7 @@
   };
 
   // =========================================================================
-  // INTERFACE DO PAINEL PRINCIPAL (3 COLUNAS + CARD ALGORITMO SEM TEMPORIZADOR)
+  // INTERFACE DO PAINEL PRINCIPAL (3 COLUNAS + QUADRO ALGO 1 E ALGO 2)
   // =========================================================================
   BB.applyThemeClass = (panel) => {
     if (!panel) return;
@@ -1247,14 +1327,9 @@
     if (!lockOverlay) return;
     if (openLink) {
       const baseFt = (BB.auth.panelUrl || "https://flushtime.com.br").split("?")[0].split("#")[0];
-      if (BB.isMobileScript) {
-        const retUrl = encodeURIComponent(window.location.href.split("#")[0]);
-        openLink.href = `${baseFt}?return_casino=${retUrl}`;
-        openLink.target = "_self";
-      } else {
-        openLink.href = baseFt;
-        openLink.target = "_blank";
-      }
+      const retUrl = encodeURIComponent(window.location.href.split("#")[0]);
+      openLink.href = `${baseFt}?return_casino=${retUrl}`;
+      openLink.target = BB.isMobileScript ? "_self" : "_blank";
     }
     if (BB.auth.allowed) {
       lockOverlay.style.display = "none";
@@ -1371,7 +1446,8 @@
     const restartOn = !!BB.state.autoRestartEnabled;
     const schedStartOn = !!BB.state.scheduledStartEnabled;
     const schedStopOn = !!BB.state.scheduledStopEnabled;
-    const algoGaleVal = BB.getAlgoMaxGale();
+    const algoGaleVal = typeof BB.getAlgoMaxGale === "function" ? BB.getAlgoMaxGale() : 1;
+    const algo2GaleVal = typeof BB.getAlgo2MaxGale === "function" ? BB.getAlgo2MaxGale() : 1;
 
     const recheckBtnHtml = BB.isMobileScript
       ? ""
@@ -1396,7 +1472,8 @@
           </div>
         </div>
         <div class="bb-header-controls">
-          <button class="bb-win-btn ${BB.state.algoMode ? "active" : ""}" id="bb-btn-algo" title="Ativar/Desativar Algoritmo Preditivo (0=Branco, 1-7=Amarelo, 8-14=Preto)">🎯 ALGO</button>
+          <button class="bb-win-btn ${BB.state.algoMode ? "active" : ""}" id="bb-btn-algo" title="Algoritmo V1 (Cor + Paridade + Atraso)">🧬 ALGO</button>
+          <button class="bb-win-btn ${BB.state.algo2Mode ? "active" : ""}" id="bb-btn-algo2" style="width:auto !important;padding:0 8px !important;font-family:Orbitron,sans-serif;font-size:9.5px;font-weight:900;" title="Algoritmo V2 (Foco em Cravar o Número Exato)">🧬 ALGO 2</button>
           <button class="bb-win-btn" id="bb-btn-history" title="Abrir Catalogador (600 Rodadas)">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
               <rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/>
@@ -1537,7 +1614,7 @@
           </div>
         </div>
 
-        <!-- COLUNA 2: ABA DE GATILHOS CONFIGURADOS (INTACTA) -->
+        <!-- COLUNA 2: ABA DE GATILHOS CONFIGURADOS -->
         <div class="bb-col bb-col-scroll">
           <div class="bb-ribbon-title"><span class="bb-ribbon-badge" id="bb-form-mode-badge">⚡ NOVO GATILHO</span></div>
 
@@ -1587,26 +1664,31 @@
           <div id="bb-triggers-list"></div>
         </div>
 
-        <!-- COLUNA 3: ALGORITMO PREDITIVO POR GIRO REAL + CONTROLES -->
+        <!-- COLUNA 3: QUADRO DO ALGORITMO V1 / V2 + CONTROLES -->
         <div class="bb-col bb-col-scroll">
           <div class="bb-algo-card" id="bb-algo-card" style="display:${BB.state.algoMode ? "block" : "none"};">
             <div class="bb-algo-header">
-              <span>🎯 IA ALGO • PREDITIVO</span>
+              <span>🧬 ALGORITMO • SYNC</span>
               <label style="font-family:Rajdhani,sans-serif;font-size:11px;color:#bae6fd;display:inline-flex;align-items:center;gap:4px;font-weight:700;">
                 Gale:
                 <input type="number" id="bb-algo-max-gale" min="0" max="5" value="${algoGaleVal}" style="width:36px;padding:1px 3px;font-size:11px;text-align:center;background:#081c2e;border:1px solid #00f0ff;color:#fff;border-radius:4px;font-weight:800;">
               </label>
             </div>
             <div class="bb-algo-main-row">
-              <div class="bb-orb-stage" id="bb-orb-stage">
+              <div class="bb-orb-stage">
+                <svg class="bb-timer-svg" viewBox="0 0 70 70">
+                  <circle class="bb-timer-track" cx="35" cy="35" r="30"></circle>
+                  <circle class="bb-timer-progress" id="bb-timer-progress" cx="35" cy="35" r="30"></circle>
+                </svg>
                 <div class="bb-number-orb" id="bb-number-orb">
                   <span class="bb-orb-num" id="bb-orb-num">--</span>
+                  <span class="bb-orb-sec-tag" id="bb-orb-sec-tag">30s</span>
                 </div>
               </div>
               <div class="bb-algo-side-info">
                 <div class="bb-algo-color-badge" id="bb-algo-color-badge">AGUARDANDO</div>
                 <div class="bb-learn-top">
-                  <span>🧠 Aprendizado</span>
+                  <span>🎯 Eficácia</span>
                   <span class="bb-learn-pct" id="bb-learn-pct">10%</span>
                 </div>
                 <div class="bb-learn-track">
@@ -1614,11 +1696,56 @@
                 </div>
                 <div class="bb-algo-mini-stats" id="bb-algo-mini-stats">
                   <span>Exatos: <b style="color:#4ade80;">0</b> | Cor: <b style="color:#38bdf8;">0</b></span>
-                  <span>47/47/6%</span>
+                  <span>Par/Ímp: 47/46.7%</span>
                 </div>
               </div>
             </div>
-            <div class="bb-algo-subtxt" id="bb-algo-subtxt">Aguardando iniciar...</div>
+            <div class="bb-algo-rt-bar" id="bb-algo-rt-bar">
+              <span>🟡 46.97%</span><span>⚫ 46.73%</span><span>⚪ 6.3%</span><span>(0r)</span>
+            </div>
+            <button type="button" class="bb-algo-force-btn off" id="bb-algo-force-btn">⚡ JOGAR SEM 96%: OFF</button>
+            <div class="bb-algo-subtxt" id="bb-algo-subtxt">Aguardando iniciar para sincronizar...</div>
+          </div>
+
+          <div class="bb-algo-card" id="bb-algo2-card" style="display:${BB.state.algo2Mode ? "block" : "none"};border-color:#10b981;">
+            <div class="bb-algo-header" style="color:#34d399;">
+              <span>🧬 ALGO 2 • V2 SYNC</span>
+              <label style="font-family:Rajdhani,sans-serif;font-size:11px;color:#a7f3d0;display:inline-flex;align-items:center;gap:4px;font-weight:700;">
+                Gale:
+                <input type="number" id="bb-algo2-max-gale" min="0" max="5" value="${algo2GaleVal}" style="width:36px;padding:1px 3px;font-size:11px;text-align:center;background:#06281e;border:1px solid #10b981;color:#fff;border-radius:4px;font-weight:800;">
+              </label>
+            </div>
+            <div class="bb-algo-main-row">
+              <div class="bb-orb-stage">
+                <svg class="bb-timer-svg" viewBox="0 0 70 70">
+                  <circle class="bb-timer-track" cx="35" cy="35" r="30"></circle>
+                  <circle class="bb-timer-progress" id="bb-timer-progress-2" cx="35" cy="35" r="30"></circle>
+                </svg>
+                <div class="bb-number-orb" id="bb-number-orb-2">
+                  <span class="bb-orb-num" id="bb-orb-num-2">--</span>
+                  <span class="bb-orb-sec-tag" id="bb-orb-sec-tag-2">30s</span>
+                </div>
+              </div>
+              <div class="bb-algo-side-info">
+                <div class="bb-algo-color-badge" id="bb-algo2-color-badge">AGUARDANDO</div>
+                <div class="bb-learn-top">
+                  <span>🎯 Eficácia V2</span>
+                  <span class="bb-learn-pct" id="bb-learn-pct-2">10%</span>
+                </div>
+                <div class="bb-learn-track">
+                  <div class="bb-learn-fill" id="bb-learn-fill-2"></div>
+                </div>
+                <div class="bb-algo-mini-stats" id="bb-algo2-mini-stats">
+                  <span>Exatos: <b style="color:#4ade80;">0</b> | Cor: <b style="color:#38bdf8;">0</b></span>
+                  <span>Máx/Mín: 7.20/5.73%</span>
+                </div>
+              </div>
+            </div>
+            <div class="bb-algo-rt-bar" id="bb-algo2-rt-bar">
+              <span>🟡 46.97%</span><span>⚫ 46.73%</span><span>⚪ 6.3%</span><span>P/I:47/46.7%</span>
+            </div>
+            <button type="button" class="bb-algo-force-btn off" id="bb-algo2-force-btn">⚡ JOGAR V2 SEM 96%: OFF</button>
+            <div class="bb-algo-subtxt" id="bb-algo2-subtxt">ALGO 2 pronto • Calibrando para cravar o número exato...</div>
           </div>
 
           <button class="bb-btn bb-btn-start" id="bb-power-btn">▶ INICIAR ROBÔ</button>
@@ -1660,7 +1787,8 @@
     document.body.appendChild(panel);
     BB.applyThemeClass(panel);
     BB.updateScheduleSwitchesUI();
-    BB.renderAlgoPanelUI();
+    if (typeof BB.renderAlgoritmoCardUI === "function") BB.renderAlgoritmoCardUI();
+    if (typeof BB.renderAlgoritmo2CardUI === "function") BB.renderAlgoritmo2CardUI();
 
     BB.makeDraggable(panel, document.getElementById("blitz-bot-header"));
     BB.makeResizable(panel);
@@ -1732,6 +1860,9 @@
     const panel = document.getElementById("blitz-bot-panel");
     const body = document.getElementById("blitz-bot-body");
     const algoBtn = document.getElementById("bb-btn-algo");
+    const algoForceBtn = document.getElementById("bb-algo-force-btn");
+    const algo2Btn = document.getElementById("bb-btn-algo2");
+    const algo2ForceBtn = document.getElementById("bb-algo2-force-btn");
     const shareTopBtn = document.getElementById("bb-btn-share-top");
     const shareColBtn = document.getElementById("bb-open-share-btn");
     const resetTopBtn = document.getElementById("bb-btn-reset-top");
@@ -1777,15 +1908,119 @@
         BB.state.algoMode = nextState;
         algoBtn.classList.toggle("active", nextState);
         if (nextState) {
-          if (BB.state.running) BB.generateNextAlgoPrediction(Date.now());
-          else BB.renderAlgoPanelUI();
-          BB.updateStatus("🎯 ALGORITMO PREDITIVO ATIVADO! ENTRARÁ CONFORME O NÚMERO GERADO");
+          if (BB.state.algo2Mode) {
+            BB.state.algo2Mode = false;
+            if (algo2Btn) algo2Btn.classList.remove("active");
+            if (BB.algoritmo2) {
+              BB.algoritmo2.pendingEntryForBot = false;
+              BB.algoritmo2.awaitingRealResult = false;
+            }
+            if (typeof BB.renderAlgoritmo2CardUI === "function") BB.renderAlgoritmo2CardUI();
+          }
+
+          if (typeof BB.generateSyncedAlgoPrediction === "function") {
+            const hist = BB.getStampedHistory();
+            if (hist.length > 0) {
+              BB.algoritmo.lastEvaluatedSpinKey = BB.getSpinFingerprint(hist[0]);
+            }
+            BB.session.lastBetRoundKey = "";
+            BB.session.betPlacedThisRound = false;
+            if (BB.state.running) {
+              BB.generateSyncedAlgoPrediction(hist, true);
+            } else {
+              BB.computeRealtimeBlitzPatterns(hist);
+              BB.renderAlgoritmoCardUI();
+            }
+            BB.updateStatus("🧬 ALGORITMO V1 ATIVO! SINCRONIZADO POR GIRO REAL");
+          }
         } else {
-          BB.algo.pendingBetSignal = false;
-          BB.renderAlgoPanelUI();
-          BB.updateStatus("ALGORITMO DESATIVADO • USANDO GATILHOS CONFIGURADOS");
+          if (BB.algoritmo) {
+            BB.algoritmo.pendingEntryForBot = false;
+            BB.algoritmo.awaitingRealResult = false;
+          }
+          if (typeof BB.renderAlgoritmoCardUI === "function") BB.renderAlgoritmoCardUI();
+          BB.updateStatus("ALGORITMO OCULTO • USANDO GATILHOS CONFIGURADOS");
         }
         BB.saveState();
+      };
+    }
+
+    if (algo2Btn) {
+      algo2Btn.onclick = () => {
+        const nextState = !BB.state.algo2Mode;
+        BB.state.algo2Mode = nextState;
+        algo2Btn.classList.toggle("active", nextState);
+        if (nextState) {
+          if (BB.state.algoMode) {
+            BB.state.algoMode = false;
+            if (algoBtn) algoBtn.classList.remove("active");
+            if (BB.algoritmo) {
+              BB.algoritmo.pendingEntryForBot = false;
+              BB.algoritmo.awaitingRealResult = false;
+            }
+            if (typeof BB.renderAlgoritmoCardUI === "function") BB.renderAlgoritmoCardUI();
+          }
+
+          if (typeof BB.generateSyncedAlgo2Prediction === "function") {
+            const hist = BB.getStampedHistory();
+            if (hist.length > 0 && BB.algoritmo2) {
+              BB.algoritmo2.lastEvaluatedSpinKey = BB.getSpinFingerprint(hist[0]);
+            }
+            BB.session.lastBetRoundKey = "";
+            BB.session.betPlacedThisRound = false;
+            if (BB.state.running) {
+              BB.generateSyncedAlgo2Prediction(hist, true);
+            } else {
+              if (typeof BB.computeRealtimeBlitzPatterns === "function") BB.computeRealtimeBlitzPatterns(hist);
+              BB.renderAlgoritmo2CardUI();
+            }
+            BB.updateStatus("🧬 ALGO 2 ATIVO! CALIBRANDO PARA CRAVAR O NÚMERO");
+          }
+        } else {
+          if (BB.algoritmo2) {
+            BB.algoritmo2.pendingEntryForBot = false;
+            BB.algoritmo2.awaitingRealResult = false;
+          }
+          if (typeof BB.renderAlgoritmo2CardUI === "function") BB.renderAlgoritmo2CardUI();
+          BB.updateStatus("ALGO 2 OCULTO • USANDO GATILHOS CONFIGURADOS");
+        }
+        BB.saveState();
+      };
+    }
+
+    if (algoForceBtn) {
+      algoForceBtn.onclick = () => {
+        BB.state.algoForcePlay = !BB.state.algoForcePlay;
+        BB.saveState();
+        if (BB.state.algoForcePlay) {
+          BB.session.lastBetRoundKey = "";
+          BB.session.betPlacedThisRound = false;
+          if (typeof BB.armCurrentAlgoSignalForImmediateBet === "function") {
+            BB.armCurrentAlgoSignalForImmediateBet(BB.getStampedHistory());
+          }
+          BB.updateStatus("⚡ MODO MANUAL V1 LIGADO: ENTRANDO NO SINAL ATUAL!");
+        } else {
+          if (typeof BB.renderAlgoritmoCardUI === "function") BB.renderAlgoritmoCardUI();
+          BB.updateStatus("🎯 MODO AUTO ≥96%: ROBÔ SÓ ENTRARÁ QUANDO ALGORITMO ATINGIR ≥96%");
+        }
+      };
+    }
+
+    if (algo2ForceBtn) {
+      algo2ForceBtn.onclick = () => {
+        BB.state.algo2ForcePlay = !BB.state.algo2ForcePlay;
+        BB.saveState();
+        if (BB.state.algo2ForcePlay) {
+          BB.session.lastBetRoundKey = "";
+          BB.session.betPlacedThisRound = false;
+          if (typeof BB.armCurrentAlgo2SignalForImmediateBet === "function") {
+            BB.armCurrentAlgo2SignalForImmediateBet(BB.getStampedHistory());
+          }
+          BB.updateStatus("⚡ MODO MANUAL V2 LIGADO: ENTRANDO NO SINAL DO ALGO 2!");
+        } else {
+          if (typeof BB.renderAlgoritmo2CardUI === "function") BB.renderAlgoritmo2CardUI();
+          BB.updateStatus("🎯 MODO AUTO V2 ≥96%: AGUARDANDO EFICÁCIA ≥96%");
+        }
       };
     }
 
@@ -1800,6 +2035,19 @@
       };
       algoGaleInput.addEventListener("input", onAlgoGaleChange);
       algoGaleInput.addEventListener("change", onAlgoGaleChange);
+    }
+
+    const algo2GaleInput = document.getElementById("bb-algo2-max-gale");
+    if (algo2GaleInput) {
+      const onAlgo2GaleChange = () => {
+        const parsed = parseInt(algo2GaleInput.value, 10);
+        if (!isNaN(parsed)) {
+          BB.state.algo2MaxGale = Math.min(5, Math.max(0, parsed));
+          BB.saveState();
+        }
+      };
+      algo2GaleInput.addEventListener("input", onAlgo2GaleChange);
+      algo2GaleInput.addEventListener("change", onAlgo2GaleChange);
     }
 
     shareTopBtn.onclick = () => BB.openShareModal(null);
@@ -1892,6 +2140,14 @@
       if (!isNaN(cVal) && cVal > 0) BB.state.betColorVal = cVal;
       if (!isNaN(wVal) && wVal >= 0) BB.state.betWhiteVal = wVal;
       BB.state.coverWhite = document.getElementById("bb-cover-white").checked;
+      if (!BB.state.coverWhite) {
+        if (BB.state.algoMode && BB.algoritmo && BB.algoritmo.currentColor === "B" && typeof BB.generateSyncedAlgoPrediction === "function") {
+          BB.generateSyncedAlgoPrediction(BB.getStampedHistory(), true);
+        }
+        if (BB.state.algo2Mode && BB.algoritmo2 && BB.algoritmo2.currentColor === "B" && typeof BB.generateSyncedAlgo2Prediction === "function") {
+          BB.generateSyncedAlgo2Prediction(BB.getStampedHistory(), true);
+        }
+      }
       if (!isNaN(gMult) && gMult >= 1) BB.state.galeMult = gMult;
       if (!isNaN(sWin) && sWin >= 0) BB.state.stopWin = sWin;
       if (!isNaN(sLoss) && sLoss >= 0) BB.state.stopLoss = sLoss;
@@ -1956,7 +2212,7 @@
         const requestedGales = Math.min(5, Math.max(0, parsed));
         BB.state.newTriggerGale = requestedGales;
         BB.saveState();
-        if (BB.session.activeBet && !BB.session.activeBet.isAlgo && requestedGales > BB.session.activeBet.maxGale) {
+        if (BB.session.activeBet && !BB.session.activeBet.isAlgo && !BB.session.activeBet.isAlgo2 && requestedGales > BB.session.activeBet.maxGale) {
           BB.session.activeBet.maxGale = requestedGales;
           BB.updateStatus(`🛡️ PROTEÇÃO EXTRA: JOGADA ATUAL ESTENDIDA ATÉ G${requestedGales}!`);
         }
@@ -2086,15 +2342,23 @@
   };
 
   // =========================================================================
-  // MOTOR PRINCIPAL (VALIDA SINAL X COM GIRO REAL E GERA O PRÓXIMO APÓS SAIR)
+  // MOTOR PRINCIPAL (PROCESSA GATILHOS, ALGORITMO V1/V2 E LIMITES)
   // =========================================================================
   BB.forceStopBot = (statusMessage, keepSchedule = false) => {
     BB.state.running = false;
     BB.session.activeBet = null;
     BB.session.carryoverGaleLevel = 0;
     BB.session.betPlacedThisRound = false;
-    BB.algo.pendingBetSignal = false;
-    BB.renderAlgoPanelUI();
+    if (BB.algoritmo) {
+      BB.algoritmo.pendingEntryForBot = false;
+      BB.algoritmo.awaitingRealResult = false;
+    }
+    if (BB.algoritmo2) {
+      BB.algoritmo2.pendingEntryForBot = false;
+      BB.algoritmo2.awaitingRealResult = false;
+    }
+    if (typeof BB.renderAlgoritmoCardUI === "function") BB.renderAlgoritmoCardUI();
+    if (typeof BB.renderAlgoritmo2CardUI === "function") BB.renderAlgoritmo2CardUI();
     if (!keepSchedule) { BB.session.scheduledRestartAtMs = 0; BB.session.scheduledReason = ""; }
     BB.saveState();
     const btn = document.getElementById("bb-power-btn");
@@ -2117,13 +2381,22 @@
     if (history && history.length > 0) {
       const currentKey = BB.getSpinFingerprint(history[0]);
       BB.session.lastProcessedKey = currentKey;
-      BB.session.lastBetRoundKey = currentKey;
-    } else {
-      BB.session.lastBetRoundKey = "";
+      BB.session.lastEvaluatedSpinMeta = {
+        color: BB.mapServerColor(history[0].color, history[0].num),
+        num: Number(history[0].num),
+        ts: Number(history[0].ts) || Date.now()
+      };
+      if (BB.algoritmo) BB.algoritmo.lastEvaluatedSpinKey = currentKey;
+      if (BB.algoritmo2) BB.algoritmo2.lastEvaluatedSpinKey = currentKey;
     }
 
-    if (BB.state.algoMode) {
-      BB.generateNextAlgoPrediction(Date.now());
+    BB.session.lastBetRoundKey = "";
+
+    if (BB.state.algoMode && typeof BB.generateSyncedAlgoPrediction === "function") {
+      BB.generateSyncedAlgoPrediction(history, true);
+    }
+    if (BB.state.algo2Mode && typeof BB.generateSyncedAlgo2Prediction === "function") {
+      BB.generateSyncedAlgo2Prediction(history, true);
     }
 
     if (BB.state.scheduledStartEnabled) {
@@ -2140,9 +2413,11 @@
 
     BB.updateStatus(
       customStatus ||
-      (BB.state.algoMode
-        ? `🎯 IA ALGO ATIVA: SINAL #${BB.algo.currentNum} AGUARDANDO ENTRADA...`
-        : "---- MONITORANDO GIROS ----")
+      (BB.state.algo2Mode
+        ? `🧬 ALGO 2 ATIVO (${BB.algoritmo2?.efficacy || 10}% EFICÁCIA) • ALVO #${BB.algoritmo2?.currentNum}`
+        : BB.state.algoMode
+          ? `🧬 ALGORITMO V1 ATIVO (${BB.algoritmo?.efficacy || 10}% EFICÁCIA) • SINAL #${BB.algoritmo?.currentNum}`
+          : "---- MONITORANDO GIROS ----")
     );
   };
 
@@ -2164,11 +2439,21 @@
     if (history && history.length > 0) {
       const currentKey = BB.getSpinFingerprint(history[0]);
       BB.session.lastProcessedKey = currentKey;
-      BB.session.lastBetRoundKey = currentKey;
+      BB.session.lastBetRoundKey = "";
+      BB.session.lastEvaluatedSpinMeta = {
+        color: BB.mapServerColor(history[0].color, history[0].num),
+        num: Number(history[0].num),
+        ts: Number(history[0].ts) || Date.now()
+      };
+      if (BB.algoritmo) BB.algoritmo.lastEvaluatedSpinKey = currentKey;
+      if (BB.algoritmo2) BB.algoritmo2.lastEvaluatedSpinKey = currentKey;
     }
 
-    if (BB.state.algoMode && BB.state.running) {
-      BB.generateNextAlgoPrediction(Date.now());
+    if (BB.state.algoMode && BB.state.running && typeof BB.generateSyncedAlgoPrediction === "function") {
+      BB.generateSyncedAlgoPrediction(history, true);
+    }
+    if (BB.state.algo2Mode && BB.state.running && typeof BB.generateSyncedAlgo2Prediction === "function") {
+      BB.generateSyncedAlgo2Prediction(history, true);
     }
 
     BB.updateStatsUI();
@@ -2269,9 +2554,20 @@
 
     if (!BB.auth.allowed || !BB.state.running || BB.session.isExecuting || BB.session.isWithdrawing) return;
 
-    // Garante que existe um sinal X gerado caso o modo ALGO esteja ativo sem sinal atual
-    if (BB.state.algoMode && BB.algo.currentNum === null) {
-      BB.generateNextAlgoPrediction(Date.now());
+    if (BB.state.algoMode && typeof BB.generateSyncedAlgoPrediction === "function") {
+      if (BB.algoritmo.currentNum === null) {
+        BB.generateSyncedAlgoPrediction(history, true);
+      } else {
+        BB.renderAlgoritmoCardUI();
+      }
+    }
+
+    if (BB.state.algo2Mode && typeof BB.generateSyncedAlgo2Prediction === "function") {
+      if (BB.algoritmo2.currentNum === null) {
+        BB.generateSyncedAlgo2Prediction(history, true);
+      } else {
+        BB.renderAlgoritmo2CardUI();
+      }
     }
 
     const lastSpin = history[0];
@@ -2281,35 +2577,78 @@
     if (currentKey !== BB.session.lastProcessedKey) {
       const isFirstRun = BB.session.lastProcessedKey === "";
       BB.session.lastProcessedKey = currentKey;
+
+      const realSpinColor = BB.mapServerColor(lastSpin.color, lastSpin.num);
+      const realSpinNum = Number(lastSpin.num);
+      const spinTs = Number(lastSpin.ts) || Date.now();
+
+      // Deduplicação contra troca de ID (DOM -> API oficial da Blitz para a mesma pedra)
+      const prevMeta = BB.session.lastEvaluatedSpinMeta;
+      const isDuplicateSameSpin = !!(
+        prevMeta &&
+        prevMeta.color === realSpinColor &&
+        prevMeta.num === realSpinNum &&
+        Math.abs(spinTs - prevMeta.ts) < 16000
+      );
+
+      if (isDuplicateSameSpin) {
+        if (BB.session.activeBet && BB.session.activeBet.placedAfterSpinKey) {
+          BB.session.activeBet.placedAfterSpinKey = currentKey;
+        }
+        if (BB.session.lastBetRoundKey) {
+          BB.session.lastBetRoundKey = currentKey;
+        }
+        return;
+      }
+
+      BB.session.lastEvaluatedSpinMeta = { color: realSpinColor, num: realSpinNum, ts: spinTs };
       BB.session.betPlacedThisRound = false;
+      let holdAlgoSignalForGale = false;
 
-      if (!isFirstRun && BB.session.activeBet) {
+      if (!isFirstRun && BB.session.activeBet && currentKey !== BB.session.activeBet.placedAfterSpinKey) {
         const bet = BB.session.activeBet;
-        const mult = Math.pow(BB.state.galeMult, bet.gale);
-        const cStake = BB.state.betColorVal * mult;
-        const wStake = BB.state.betWhiteVal * mult;
 
-        let won = false, roundNet = 0, totalSpent = 0;
+        const cStake = Number(bet.cStake) || 0;
+        const wStake = Number(bet.wStake) || 0;
+        const hasWhiteCover = !!bet.coverWhite && wStake > 0;
+
+        let won = false;
+        let roundNet = 0;
+        let totalSpent = 0;
 
         if (bet.target === "B") {
           totalSpent = wStake;
-          if (lastSpin.color === "B") { won = true; roundNet = wStake * 13; }
-          else roundNet = -wStake;
+          if (realSpinColor === "B") {
+            won = true;
+            roundNet = wStake * 13;
+          } else {
+            won = false;
+            roundNet = -wStake;
+          }
         } else {
-          totalSpent = cStake + (bet.coverWhite ? wStake : 0);
-          if (lastSpin.color === bet.target) { won = true; roundNet = (cStake * 2) - totalSpent; }
-          else if (lastSpin.color === "B" && bet.coverWhite) { won = true; roundNet = (wStake * 14) - totalSpent; }
-          else roundNet = -totalSpent;
+          totalSpent = cStake + (hasWhiteCover ? wStake : 0);
+          if (realSpinColor === bet.target) {
+            won = true;
+            roundNet = (cStake * 2) - totalSpent;
+          } else if (realSpinColor === "B" && hasWhiteCover) {
+            won = true;
+            roundNet = (wStake * 14) - totalSpent;
+          } else {
+            won = false;
+            roundNet = -totalSpent;
+          }
         }
+
+        roundNet = Math.round(roundNet * 100) / 100;
 
         BB.recordBetLog({
           pattern: bet.pattern,
           target: bet.target,
-          coverWhite: !!bet.coverWhite,
+          coverWhite: hasWhiteCover,
           gale: bet.gale,
           stake: totalSpent,
-          resultColor: lastSpin.color,
-          resultNum: lastSpin.num,
+          resultColor: realSpinColor,
+          resultNum: isNaN(realSpinNum) ? lastSpin.num : realSpinNum,
           won,
           net: roundNet
         });
@@ -2323,31 +2662,29 @@
           BB.session.carryoverGaleLevel = 0;
           BB.saveSessionStats();
           BB.updateStatsUI();
-
-          if (bet.isAlgo && BB.state.algoMode) {
-            BB.evaluateAlgoAgainstRealSpin(lastSpin);
-            BB.generateNextAlgoPrediction(Date.now());
-            BB.updateStatus(`🎯✅ ALGO GREEN! NOVO SINAL #${BB.algo.currentNum} GERADO`);
-          } else {
-            BB.updateStatus(`✅ GREEN! PEDRA: ${lastSpin.color} (${lastSpin.num})`);
-          }
+          const winPrefix = bet.isAlgo2 ? "🧬✅ ALGO2 GREEN!" : (bet.isAlgo ? "🧬✅ ALGO GREEN!" : "✅ GREEN!");
+          BB.updateStatus(`${winPrefix} APOSTA ${bet.target} → CAIU ${realSpinColor} (${lastSpin.num})`);
           if (await BB.checkStopLimits()) return;
         } else {
-          const livePanelGale = bet.isAlgo
-            ? BB.getAlgoMaxGale()
-            : Math.min(5, Math.max(0, parseInt(document.getElementById("bb-new-gale")?.value) || 0));
-          const effectiveMaxGale = bet.isAlgo ? livePanelGale : Math.max(bet.maxGale, livePanelGale);
+          const livePanelGale = bet.isAlgo2
+            ? (typeof BB.getAlgo2MaxGale === "function" ? BB.getAlgo2MaxGale() : 1)
+            : bet.isAlgo
+              ? (typeof BB.getAlgoMaxGale === "function" ? BB.getAlgoMaxGale() : 1)
+              : Math.min(5, Math.max(0, parseInt(document.getElementById("bb-new-gale")?.value) || 0));
+          const effectiveMaxGale = (bet.isAlgo || bet.isAlgo2) ? livePanelGale : Math.max(bet.maxGale, livePanelGale);
           const triggerMaxAllowedGale = bet.startGale + effectiveMaxGale;
 
           if (bet.gale < triggerMaxAllowedGale) {
             bet.gale++;
+            if (bet.isAlgo) holdAlgoSignalForGale = true;
             BB.session.betPlacedThisRound = false;
             BB.session.lastBetRoundKey = "";
-            if (bet.followLastColor && (lastSpin.color === "A" || lastSpin.color === "P")) bet.target = lastSpin.color;
+            if (bet.followLastColor && (realSpinColor === "A" || realSpinColor === "P")) bet.target = realSpinColor;
             BB.saveSessionStats();
             BB.updateStatsUI();
             const followTag = bet.followLastColor ? ` → SEGUINDO ${bet.target === "A" ? "AMARELO" : "PRETO"}` : "";
-            BB.updateStatus(`${bet.isAlgo ? `🎯⚠️ ALGO #${BB.algo.currentNum}` : "⚠️"} PREPARANDO GALE ${bet.gale}${followTag}...`);
+            const galePrefix = bet.isAlgo2 ? "🧬⚠️ ALGO2" : (bet.isAlgo ? "🧬⚠️ ALGO" : "⚠️");
+            BB.updateStatus(`${galePrefix} ERROU ${bet.target} (CAIU ${realSpinColor}) • PREPARANDO GALE ${bet.gale}${followTag}...`);
           } else {
             BB.session.losses++;
             BB.session.betPlacedThisRound = false;
@@ -2357,72 +2694,138 @@
             BB.session.activeBet = null;
             BB.saveSessionStats();
             BB.updateStatsUI();
-
-            if (bet.isAlgo && BB.state.algoMode) {
-              BB.evaluateAlgoAgainstRealSpin(lastSpin);
-              BB.generateNextAlgoPrediction(Date.now());
-              BB.updateStatus(BB.state.infinityMode
-                ? `∞ ALGO LOSS NO G${effectiveMaxGale}! NOVO SINAL #${BB.algo.currentNum} NO G${BB.session.carryoverGaleLevel}`
-                : `🎯❌ ALGO LOSS NO G${effectiveMaxGale}! NOVO SINAL #${BB.algo.currentNum} GERADO`
-              );
-            } else {
-              BB.updateStatus(BB.state.infinityMode
-                ? `∞ LOSS NO G${effectiveMaxGale}! PRÓXIMA ENTRADA NO GALE ${BB.session.carryoverGaleLevel}`
-                : `❌ LOSS NO G${effectiveMaxGale}! AGUARDANDO PRÓXIMO SINAL...`
-              );
-            }
+            const lossPrefix = bet.isAlgo2 ? "🧬❌ ALGO2 LOSS" : (bet.isAlgo ? "🧬❌ ALGO LOSS" : "❌ LOSS");
+            BB.updateStatus(BB.state.infinityMode
+              ? `∞ LOSS NO G${effectiveMaxGale}! PRÓXIMA ENTRADA NO GALE ${BB.session.carryoverGaleLevel}`
+              : `${lossPrefix} NO G${effectiveMaxGale} (APOSTA ${bet.target} → CAIU ${realSpinColor})!`
+            );
             if (await BB.checkStopLimits()) return;
           }
         }
-      } else if (!isFirstRun && BB.state.algoMode && !BB.algo.pendingBetSignal) {
-        // Caso o sinal X não tenha tido entrada realizada por algum motivo e saiu pedra real, valida e gera o próximo
-        BB.evaluateAlgoAgainstRealSpin(lastSpin);
-        BB.generateNextAlgoPrediction(Date.now());
+      }
+
+      if (!isFirstRun && BB.state.algoMode && typeof BB.onRealBlitzSpinForAlgoritmo === "function") {
+        BB.onRealBlitzSpinForAlgoritmo({ ...lastSpin, color: realSpinColor }, currentKey, history, holdAlgoSignalForGale);
+      }
+      if (!isFirstRun && BB.state.algo2Mode && typeof BB.onRealBlitzSpinForAlgoritmo2 === "function") {
+        BB.onRealBlitzSpinForAlgoritmo2({ ...lastSpin, color: realSpinColor }, currentKey, history, false);
+        // Se houver Gale pendente no ALGO 2, atualiza o alvo do Gale para o novo número/cor recalibrado
+        if (BB.session.activeBet && BB.session.activeBet.isAlgo2 && BB.algoritmo2 && BB.algoritmo2.currentColor) {
+          const newTarget = BB.getStrictColorFromNumber(BB.algoritmo2.currentNum) || BB.algoritmo2.currentColor;
+          const allowW = typeof BB.isCoverWhiteEnabled === "function" ? BB.isCoverWhiteEnabled() : !!BB.state.coverWhite;
+          if (newTarget !== "B" || allowW) {
+            BB.session.activeBet.target = newTarget;
+            BB.session.activeBet.pattern = `🧬 ALGO2 #${BB.algoritmo2.currentNum} (${BB.algoritmo2.efficacy}%) → ${newTarget === "B" ? "Branco" : newTarget === "A" ? "Amarelo" : "Preto"}`;
+          }
+        }
       }
     }
 
     const betStatus = BB.getBettingStatus();
     const isPendingGale = !!(BB.session.activeBet && BB.session.activeBet.gale > BB.session.activeBet.startGale);
-    const minCooldownMs = (isPendingGale || justHadLoss) ? 1600 : 3500;
+    const minCooldownMs = (isPendingGale || justHadLoss) ? 1600 : 2500;
     const cooldownOk = (Date.now() - BB.session.lastBetTimestampMs) > minCooldownMs;
     const roundNotBetYet = currentKey !== "" && currentKey !== BB.session.lastBetRoundKey;
 
     if (betStatus.open && betStatus.hasEnoughTime && !BB.session.betPlacedThisRound && cooldownOk && (isPendingGale || roundNotBetYet)) {
+      if (!betStatus.waitedOpenDelay) {
+        const remWait = Math.max(0.1, (2000 - betStatus.elapsedOpenMs) / 1000).toFixed(1);
+        BB.updateStatus(`⏳ APOSTAS ABERTAS • AGUARDANDO ${remWait}s PARA ENTRAR...`);
+        return;
+      }
+
       if (isPendingGale) {
+        const anchorKey = currentKey;
         BB.session.betPlacedThisRound = true;
-        BB.session.lastBetRoundKey = currentKey;
-        const ok = await BB.placeBets(BB.session.activeBet.target, BB.session.activeBet.gale, `${BB.session.activeBet.pattern} G${BB.session.activeBet.gale}`);
-        if (!ok) { BB.session.betPlacedThisRound = false; BB.session.lastBetRoundKey = ""; }
+        BB.session.lastBetRoundKey = anchorKey;
+        const res = await BB.placeBets(BB.session.activeBet.target, BB.session.activeBet.gale, `${BB.session.activeBet.pattern} G${BB.session.activeBet.gale}`);
+        if (res && res.ok) {
+          BB.session.lastProcessedKey = anchorKey;
+          BB.session.lastBetRoundKey = anchorKey;
+          BB.session.activeBet.placedAfterSpinKey = anchorKey;
+          BB.session.activeBet.cStake = res.cStake;
+          BB.session.activeBet.wStake = res.wStake;
+          BB.session.activeBet.coverWhite = res.coveredWhite;
+        } else {
+          BB.session.betPlacedThisRound = false;
+          BB.session.lastBetRoundKey = "";
+        }
         return;
       }
 
       if (!BB.session.activeBet) {
         const initialGale = BB.state.infinityMode ? BB.session.carryoverGaleLevel : 0;
 
-        // Se o Algoritmo Preditivo (🎯 ALGO) estiver ligado, entra conforme o sinal X gerado e aguarda o resultado real
-        if (BB.state.algoMode) {
-          const algoEntry = BB.getAlgoReadyEntry();
-          if (algoEntry) {
-            BB.session.activeBet = {
-              triggerId: null, pattern: algoEntry.label, isAlgo: true,
-              followLastColor: false, target: algoEntry.target, startGale: initialGale,
-              gale: initialGale, maxGale: BB.getAlgoMaxGale(),
-              coverWhite: algoEntry.target === "B" ? false : BB.state.coverWhite
-            };
+        if (BB.state.algo2Mode && typeof BB.consumeAlgoritmo2EntryIfReady === "function") {
+          const algo2Entry = BB.consumeAlgoritmo2EntryIfReady();
+          if (algo2Entry) {
+            const anchorKey = currentKey;
             BB.session.betPlacedThisRound = true;
-            BB.session.lastBetRoundKey = currentKey;
-            const ok = await BB.placeBets(algoEntry.target, initialGale, algoEntry.label);
-            if (!ok) {
-              BB.session.activeBet = null;
+            BB.session.lastBetRoundKey = anchorKey;
+            const res = await BB.placeBets(algo2Entry.target, initialGale, algo2Entry.label);
+            if (res && res.ok) {
+              BB.session.lastProcessedKey = anchorKey;
+              BB.session.lastBetRoundKey = anchorKey;
+              BB.session.activeBet = {
+                triggerId: null,
+                pattern: algo2Entry.label,
+                isAlgo: false,
+                isAlgo2: true,
+                followLastColor: false,
+                target: algo2Entry.target,
+                startGale: initialGale,
+                gale: initialGale,
+                maxGale: BB.getAlgo2MaxGale(),
+                cStake: res.cStake,
+                wStake: res.wStake,
+                coverWhite: res.coveredWhite,
+                placedAfterSpinKey: anchorKey
+              };
+            } else {
               BB.session.betPlacedThisRound = false;
               BB.session.lastBetRoundKey = "";
-              BB.algo.pendingBetSignal = true;
+              BB.algoritmo2.pendingEntryForBot = true;
+              BB.algoritmo2.betExecutedForCurrentSignal = false;
             }
             return;
           }
         }
 
-        // Caso contrário, verifica os Gatilhos Configurados na aba
+        if (BB.state.algoMode && typeof BB.consumeAlgoritmoEntryIfReady === "function") {
+          const algoEntry = BB.consumeAlgoritmoEntryIfReady();
+          if (algoEntry) {
+            const anchorKey = currentKey;
+            BB.session.betPlacedThisRound = true;
+            BB.session.lastBetRoundKey = anchorKey;
+            const res = await BB.placeBets(algoEntry.target, initialGale, algoEntry.label);
+            if (res && res.ok) {
+              BB.session.lastProcessedKey = anchorKey;
+              BB.session.lastBetRoundKey = anchorKey;
+              BB.session.activeBet = {
+                triggerId: null,
+                pattern: algoEntry.label,
+                isAlgo: true,
+                isAlgo2: false,
+                followLastColor: false,
+                target: algoEntry.target,
+                startGale: initialGale,
+                gale: initialGale,
+                maxGale: BB.getAlgoMaxGale(),
+                cStake: res.cStake,
+                wStake: res.wStake,
+                coverWhite: res.coveredWhite,
+                placedAfterSpinKey: anchorKey
+              };
+            } else {
+              BB.session.betPlacedThisRound = false;
+              BB.session.lastBetRoundKey = "";
+              BB.algoritmo.pendingEntryForBot = true;
+              BB.algoritmo.betExecutedForCurrentSignal = false;
+            }
+            return;
+          }
+        }
+
         const colorHistory = history.map(x => x.color);
         const matchedTriggers = [];
 
@@ -2470,21 +2873,33 @@
             ? `${chosen.pattern} (Seguir ${entryTarget === "A" ? "Amarelo" : "Preto"})`
             : chosen.type === "num_slots" ? `${chosen.pattern} casas` : chosen.pattern;
 
-          BB.session.activeBet = {
-            triggerId: chosen.id, pattern: entryLabel, isAlgo: false,
-            followLastColor: chosenWrap.followLastColor, target: entryTarget, startGale: initialGale,
-            gale: initialGale, maxGale: chosen.maxGale, coverWhite: BB.state.coverWhite
-          };
+          const anchorKey = currentKey;
           BB.session.betPlacedThisRound = true;
-          BB.session.lastBetRoundKey = currentKey;
+          BB.session.lastBetRoundKey = anchorKey;
 
-          const ok = await BB.placeBets(entryTarget, initialGale, entryLabel);
-          if (ok) {
+          const res = await BB.placeBets(entryTarget, initialGale, entryLabel);
+          if (res && res.ok) {
+            BB.session.lastProcessedKey = anchorKey;
+            BB.session.lastBetRoundKey = anchorKey;
+            BB.session.activeBet = {
+              triggerId: chosen.id,
+              pattern: entryLabel,
+              isAlgo: false,
+              isAlgo2: false,
+              followLastColor: chosenWrap.followLastColor,
+              target: entryTarget,
+              startGale: initialGale,
+              gale: initialGale,
+              maxGale: chosen.maxGale,
+              cStake: res.cStake,
+              wStake: res.wStake,
+              coverWhite: res.coveredWhite,
+              placedAfterSpinKey: anchorKey
+            };
             if (chosen.type === "min" && nextSlot && nextSlot.hourMin) {
               BB.session.slotEntriesCount[nextSlot.hourMin] = (BB.session.slotEntriesCount[nextSlot.hourMin] || 0) + 1;
             }
           } else {
-            BB.session.activeBet = null;
             BB.session.betPlacedThisRound = false;
             BB.session.lastBetRoundKey = "";
           }
@@ -2519,7 +2934,7 @@
   };
 
   chrome.storage.local.get([
-    "blitzBotState", "blitzBotSessionStats", "blitzPredictorLearning",
+    "blitzBotState", "blitzBotSessionStats", "blitzAlgoritmoState", "blitzAlgoritmo2State",
     "blitzSaved600History", "blitzBotBetLogs", "blitzTsFixV2",
     "ft_auth_allowed", "ft_auth_user", "ft_auth_url", "ft_auth_last_sync", "ft_auth_expires_at"
   ], (res) => {
@@ -2534,6 +2949,10 @@
       BB.state = { ...BB.state, ...savedObj, running: false };
       if (BB.state.newTriggerGale === undefined) BB.state.newTriggerGale = 1;
       if (BB.state.algoMaxGale === undefined) BB.state.algoMaxGale = 1;
+      if (BB.state.algoForcePlay === undefined) BB.state.algoForcePlay = false;
+      if (BB.state.algo2Mode === undefined) BB.state.algo2Mode = false;
+      if (BB.state.algo2MaxGale === undefined) BB.state.algo2MaxGale = 1;
+      if (BB.state.algo2ForcePlay === undefined) BB.state.algo2ForcePlay = false;
       if (!BB.state.scheduledStartTime) BB.state.scheduledStartTime = "14:00";
       if (!BB.state.scheduledStopTime) BB.state.scheduledStopTime = "18:00";
       if (savedObj.withdrawPercent !== undefined && savedObj.withdrawValue === undefined) BB.state.withdrawValue = savedObj.withdrawPercent;
@@ -2544,7 +2963,8 @@
     }
 
     BB.loadSessionStats(res.blitzBotSessionStats);
-    BB.loadAlgoLearningState(res.blitzPredictorLearning);
+    if (typeof BB.loadAlgoritmoState === "function") BB.loadAlgoritmoState(res.blitzAlgoritmoState);
+    if (typeof BB.loadAlgoritmo2State === "function") BB.loadAlgoritmo2State(res.blitzAlgoritmo2State);
 
     if (BB.state.scheduledStartEnabled) BB.session.scheduledStartTargetMs = BB.computeNextStartTimestampMs(BB.state.scheduledStartTime);
     if (BB.state.scheduledStopEnabled) BB.session.scheduledStopTargetMs = BB.computeNextStartTimestampMs(BB.state.scheduledStopTime);
