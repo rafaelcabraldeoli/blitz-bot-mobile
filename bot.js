@@ -75,7 +75,7 @@
   BB.getStampedHistory = () => {
     if (BB.officialBlitzList.length > 0) return BB.officialBlitzList;
 
-    const boxes = document.querySelectorAll(".roulette-previous .entries.main .entry .sm-box");
+    const boxes = document.querySelectorAll(".roulette-previous .entries.main .entry .sm-box, .roulette-previous .entry .sm-box");
     if (!boxes || boxes.length === 0) return [];
 
     const domList = [];
@@ -1920,18 +1920,13 @@
 
           if (typeof BB.generateSyncedAlgoPrediction === "function") {
             const hist = BB.getStampedHistory();
-            if (hist.length > 0) {
+            if (hist.length > 0 && BB.algoritmo) {
               BB.algoritmo.lastEvaluatedSpinKey = BB.getSpinFingerprint(hist[0]);
             }
             BB.session.lastBetRoundKey = "";
             BB.session.betPlacedThisRound = false;
-            if (BB.state.running) {
-              BB.generateSyncedAlgoPrediction(hist, true);
-            } else {
-              BB.computeRealtimeBlitzPatterns(hist);
-              BB.renderAlgoritmoCardUI();
-            }
-            BB.updateStatus("🧬 ALGORITMO V1 ATIVO! SINCRONIZADO POR GIRO REAL");
+            BB.generateSyncedAlgoPrediction(hist, true);
+            BB.updateStatus(`🧬 ALGORITMO V1 ATIVO! SINAL #${BB.algoritmo?.currentNum ?? "--"}`);
           }
         } else {
           if (BB.algoritmo) {
@@ -1968,13 +1963,8 @@
             }
             BB.session.lastBetRoundKey = "";
             BB.session.betPlacedThisRound = false;
-            if (BB.state.running) {
-              BB.generateSyncedAlgo2Prediction(hist, true);
-            } else {
-              if (typeof BB.computeRealtimeBlitzPatterns === "function") BB.computeRealtimeBlitzPatterns(hist);
-              BB.renderAlgoritmo2CardUI();
-            }
-            BB.updateStatus("🧬 ALGO 2 ATIVO! CALIBRANDO PARA CRAVAR O NÚMERO");
+            BB.generateSyncedAlgo2Prediction(hist, true);
+            BB.updateStatus(`🧬 ALGO 2 ATIVO! ALVO #${BB.algoritmo2?.currentNum ?? "--"}`);
           }
         } else {
           if (BB.algoritmo2) {
@@ -2582,7 +2572,6 @@
       const realSpinNum = Number(lastSpin.num);
       const spinTs = Number(lastSpin.ts) || Date.now();
 
-      // Deduplicação contra troca de ID (DOM -> API oficial da Blitz para a mesma pedra)
       const prevMeta = BB.session.lastEvaluatedSpinMeta;
       const isDuplicateSameSpin = !!(
         prevMeta &&
@@ -2709,7 +2698,6 @@
       }
       if (!isFirstRun && BB.state.algo2Mode && typeof BB.onRealBlitzSpinForAlgoritmo2 === "function") {
         BB.onRealBlitzSpinForAlgoritmo2({ ...lastSpin, color: realSpinColor }, currentKey, history, false);
-        // Se houver Gale pendente no ALGO 2, atualiza o alvo do Gale para o novo número/cor recalibrado
         if (BB.session.activeBet && BB.session.activeBet.isAlgo2 && BB.algoritmo2 && BB.algoritmo2.currentColor) {
           const newTarget = BB.getStrictColorFromNumber(BB.algoritmo2.currentNum) || BB.algoritmo2.currentColor;
           const allowW = typeof BB.isCoverWhiteEnabled === "function" ? BB.isCoverWhiteEnabled() : !!BB.state.coverWhite;
@@ -2988,6 +2976,15 @@
     BB.buildBetLogsModal();
     BB.buildShareModal();
     BB.updateLockScreen();
+
+    // Se ALGO 1 ou ALGO 2 já vieram ligados do storage, gera o sinal inicial imediatamente
+    const initHist = BB.getStampedHistory();
+    if (BB.state.algoMode && typeof BB.generateSyncedAlgoPrediction === "function") {
+      BB.generateSyncedAlgoPrediction(initHist, true);
+    }
+    if (BB.state.algo2Mode && typeof BB.generateSyncedAlgo2Prediction === "function") {
+      BB.generateSyncedAlgo2Prediction(initHist, true);
+    }
 
     if (BB.auth.allowed && wasRunningBeforeReload) {
       BB.startBotNow("");
