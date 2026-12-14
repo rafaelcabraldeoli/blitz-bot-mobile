@@ -11,7 +11,6 @@
     8: 6.63, 9: 6.97, 10: 7.23, 11: 6.20, 12: 6.70, 13: 6.40, 14: 6.70
   };
 
-  // Funções auxiliares embutidas para o ALGO 2 funcionar de forma 100% independente no celular
   if (typeof BB.getStrictColorFromNumber !== "function") {
     BB.getStrictColorFromNumber = (roll) => {
       const n = Number(roll);
@@ -145,7 +144,7 @@
     },
     learnedDeltas: {},
     learnedNumberBoost: {},
-    reasoningLog: "ALGO 2 pronto • Modo livre ativo (sem trava de 96%)"
+    reasoningLog: "ALGO 2 pronto • Modo direto ativo"
   };
 
   BB.getAlgo2MaxGale = () => {
@@ -154,7 +153,6 @@
     return Math.min(5, Math.max(0, v));
   };
 
-  // Trava de 96% removida: sempre libera a aposta quando o ALGO 2 estiver ligado
   BB.isAlgo2AllowedToBet = () => {
     return !!BB.state.algo2Mode;
   };
@@ -187,7 +185,6 @@
     const activeHyp = hypSorted[0][0];
     A2.lastHypothesis = activeHyp;
 
-    // 1. Avaliação de Branco
     const genTot = A2.genStats.total;
     const genWhitePct = genTot > 0 ? (A2.genStats.B / genTot) : 0.063;
     const realWhitePct = rt.sampleSize > 0 ? (rt.colorPct.B / 100) : 0.063;
@@ -208,7 +205,6 @@
     if (allowWhiteSignal && !zeroRecentlyMissed && colorRoll < whiteProb && genTot >= 4) {
       chosenColor = "B";
     } else {
-      // 2. Escolha de Cor pura (Amarelo vs Preto)
       const genYellowRatio = genTot > 0 ? (A2.genStats.A / genTot) : 0.4697;
       const genBlackRatio = genTot > 0 ? (A2.genStats.P / genTot) : 0.4673;
       const genDiffAP = genYellowRatio - genBlackRatio;
@@ -247,7 +243,6 @@
       return { num: 0, color: "B" };
     }
 
-    // 3. Seleção cirúrgica do número exato dentro da cor escolhida
     const candidates = chosenColor === "A" ? [1, 2, 3, 4, 5, 6, 7] : [8, 9, 10, 11, 12, 13, 14];
 
     const evenPct = Number(rt.parityPct?.even) || 47.00;
@@ -538,6 +533,8 @@
     const subEl = document.getElementById("bb-algo2-subtxt");
     const forceBtn = document.getElementById("bb-algo2-force-btn");
 
+    if (forceBtn) forceBtn.style.display = "none";
+
     const displayColor = A2.currentNum !== null ? (BB.getStrictColorFromNumber(A2.currentNum) || A2.currentColor) : "";
 
     if (progEl) {
@@ -575,11 +572,6 @@
       pctEl.classList.add("optimal");
     }
     if (fillEl) fillEl.style.width = "100%";
-
-    if (forceBtn) {
-      forceBtn.textContent = "✅ ENTRADA DIRETA V2 LIBERADA";
-      forceBtn.className = "bb-algo-force-btn on";
-    }
 
     if (statsEl) {
       const highP = rt.highLowPct?.high ?? 7.20;

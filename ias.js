@@ -44,6 +44,8 @@
   // VALIDAÇÃO AUTOMÁTICA DE SESSÃO VIP (HASH ASSINADO + EXPIRAÇÃO 7 DIAS)
   // =========================================================================
   const VIP_SALT = "FT_VIP_BLITZ_2026_#9841_SECURE";
+  const DEFAULT_CASINO_URL = "https://blitz4.casino/games/double";
+
   const signVipPayload = (str) => {
     let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
     const full = str + "|" + VIP_SALT;
@@ -94,39 +96,11 @@
   );
 
   // =========================================================================
-  // MODO 1: ESCUTA O PAINEL FLUSHTIME E RETORNA AUTOMATICAMENTE PARA A BLITZ
+  // MODO 1: ESCUTA O PAINEL FLUSHTIME E GUIA / REDIRECIONA PARA A BLITZ
   // =========================================================================
   if (isFlushTimePanel) {
     let latestVerifiedVip = { allowed: false, user: "", uid: "" };
     let redirectDone = false;
-
-    const showAuthBanner = (text, isSuccess) => {
-      let toast = document.getElementById("ft-mob-auth-toast");
-      if (!toast) {
-        toast = document.createElement("div");
-        toast.id = "ft-mob-auth-toast";
-        toast.style.cssText = [
-          "position:fixed",
-          "top:16px",
-          "left:50%",
-          "transform:translateX(-50%)",
-          "z-index:999999",
-          "padding:12px 18px",
-          "border-radius:10px",
-          "font-family:sans-serif",
-          "font-weight:800",
-          "font-size:13px",
-          "text-align:center",
-          "max-width:92vw",
-          "box-shadow:0 8px 25px rgba(0,0,0,0.75)"
-        ].join(";");
-        document.body.appendChild(toast);
-      }
-      toast.style.background = isSuccess ? "#064e3b" : "#7f1d1d";
-      toast.style.border = isSuccess ? "1.5px solid #10b981" : "1.5px solid #ef4444";
-      toast.style.color = "#ffffff";
-      toast.textContent = text;
-    };
 
     const getReturnCasinoUrl = () => {
       try {
@@ -146,7 +120,6 @@
       return "";
     };
 
-    // Salva a URL de retorno caso o login do FlushTime recarregue ou mude de rota (/login -> /dashboard)
     try {
       const p = new URLSearchParams(window.location.search).get("return_casino");
       if (p && /^https?:\/\/(www\.)?(blitz|blaze)/i.test(p)) {
@@ -155,22 +128,73 @@
       }
     } catch (e) {}
 
-    const returnToCasinoIfRequested = () => {
-      if (redirectDone || !latestVerifiedVip.allowed) return;
-      const targetCasino = getReturnCasinoUrl();
-      if (!targetCasino) return;
+    const showAuthBanner = (text, isSuccess, actionUrl = "") => {
+      let toast = document.getElementById("ft-mob-auth-toast");
+      if (!toast) {
+        toast = document.createElement("div");
+        toast.id = "ft-mob-auth-toast";
+        toast.style.cssText = [
+          "position:fixed",
+          "top:12px",
+          "left:50%",
+          "transform:translateX(-50%)",
+          "z-index:2147483647",
+          "padding:12px 16px",
+          "border-radius:12px",
+          "font-family:-apple-system,BlinkMacSystemFont,sans-serif",
+          "font-weight:800",
+          "font-size:13px",
+          "text-align:center",
+          "width:min(440px, 92vw)",
+          "box-shadow:0 10px 30px rgba(0,0,0,0.85)",
+          "display:flex",
+          "flex-direction:column",
+          "align-items:center",
+          "gap:10px"
+        ].join(";");
+        document.body.appendChild(toast);
+      }
 
-      redirectDone = true;
-      try {
-        sessionStorage.removeItem("ft_return_casino_url");
-        localStorage.removeItem("ft_return_casino_url");
-      } catch (e) {}
+      toast.style.background = isSuccess ? "#064e3b" : "#1e1b4b";
+      toast.style.border = isSuccess ? "2px solid #10b981" : "1.5px solid #38bdf8";
+      toast.style.color = "#ffffff";
 
+      if (isSuccess && actionUrl) {
+        toast.innerHTML = `
+          <div>${text}</div>
+          <a href="${actionUrl}" style="display:inline-block;width:100%;box-sizing:border-box;background:linear-gradient(180deg,#22c55e,#15803d);color:#fff;text-decoration:none;padding:11px 14px;border-radius:8px;font-weight:900;font-size:13px;border:1px solid #86efac;box-shadow:0 0 14px rgba(34,197,94,0.6);">
+            🚀 CLIQUE AQUI PARA VOLTAR À BLITZ
+          </a>
+        `;
+      } else {
+        toast.textContent = text;
+      }
+    };
+
+    const handleVipAuthenticated = () => {
+      if (!latestVerifiedVip.allowed) return;
       const token = generateFlushTimeVipToken(latestVerifiedVip.user, latestVerifiedVip.uid);
-      showAuthBanner(`✅ VIP CONFIRMADO (${latestVerifiedVip.user})! VOLTANDO PARA O ROBÔ...`, true);
-      setTimeout(() => {
-        window.location.href = `${targetCasino}#ftvip=${encodeURIComponent(token)}`;
-      }, 800);
+      const explicitReturn = getReturnCasinoUrl();
+      const destinationBase = explicitReturn || DEFAULT_CASINO_URL;
+      const fullReturnUrl = `${destinationBase}#ftvip=${encodeURIComponent(token)}`;
+
+      showAuthBanner(
+        `✅ CONTA VIP LIBERADA (${latestVerifiedVip.user})!`,
+        true,
+        fullReturnUrl
+      );
+
+      // Se veio redirecionado pelo botão do robô, volta automaticamente em 1s
+      if (explicitReturn && !redirectDone) {
+        redirectDone = true;
+        try {
+          sessionStorage.removeItem("ft_return_casino_url");
+          localStorage.removeItem("ft_return_casino_url");
+        } catch (e) {}
+        setTimeout(() => {
+          window.location.href = fullReturnUrl;
+        }, 1000);
+      }
     };
 
     const syncAuthFromUserObj = (rawUser) => {
@@ -214,7 +238,9 @@
       });
 
       if (isAllowed) {
-        returnToCasinoIfRequested();
+        handleVipAuthenticated();
+      } else {
+        showAuthBanner("⚠️ CONTA SEM ACESSO VIP ATIVO NO PAINEL FLUSHTIME.", false);
       }
       return true;
     };
@@ -249,13 +275,13 @@
             ft_auth_url: window.location.origin,
             ft_auth_last_sync: Date.now()
           });
-          returnToCasinoIfRequested();
+          handleVipAuthenticated();
           return true;
         }
       } catch (e) {}
 
-      if (getReturnCasinoUrl() && !latestVerifiedVip.allowed) {
-        showAuthBanner("🔐 FAÇA LOGIN NA SUA CONTA VIP FLUSHTIME PARA LIBERAR E VOLTAR AO ROBÔ.", false);
+      if (!latestVerifiedVip.allowed) {
+        showAuthBanner("🔐 1. FAÇA LOGIN NA SUA CONTA VIP ABAIXO.\n2. DEPOIS CLIQUE NO BOTÃO VERDE QUE VAI APARECER AQUI PARA VOLTAR À BLITZ.", false);
       }
       return false;
     };
@@ -344,7 +370,10 @@
       infinityMode: false,
       algoMode: false,
       algoMaxGale: 1,
-      algoForcePlay: false,
+      algoForcePlay: true,
+      algo2Mode: false,
+      algo2MaxGale: 1,
+      algo2ForcePlay: true,
       betColorVal: 2.0,
       betWhiteVal: 1.0,
       coverWhite: true,
