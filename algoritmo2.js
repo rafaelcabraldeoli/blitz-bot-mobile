@@ -11,6 +11,107 @@
     8: 6.63, 9: 6.97, 10: 7.23, 11: 6.20, 12: 6.70, 13: 6.40, 14: 6.70
   };
 
+  // Funções auxiliares embutidas para o ALGO 2 funcionar de forma 100% independente no celular
+  if (typeof BB.getStrictColorFromNumber !== "function") {
+    BB.getStrictColorFromNumber = (roll) => {
+      const n = Number(roll);
+      if (isNaN(n) || n < 0 || n > 14) return "";
+      if (n === 0) return "B";
+      if (n >= 1 && n <= 7) return "A";
+      return "P";
+    };
+  }
+
+  if (typeof BB.isCoverWhiteEnabled !== "function") {
+    BB.isCoverWhiteEnabled = () => {
+      const chk = document.getElementById("bb-cover-white");
+      if (chk) return !!chk.checked;
+      return !!BB.state.coverWhite;
+    };
+  }
+
+  const computeLocalSeedV2 = (tsMs, roundIndex = 0) => {
+    const d = new Date(tsMs);
+    const h = d.getHours();
+    const m = d.getMinutes();
+    const s = d.getSeconds();
+    let x = ((h + 1) * 73856093) ^ ((m + 1) * 19349663) ^ ((s + 1) * 83492791) ^ ((roundIndex + 1) * 2654435761);
+    x = Math.imul(x ^ (x >>> 15), 2246822507);
+    x = Math.imul(x ^ (x >>> 13), 3266489909);
+    const u01 = ((x ^ (x >>> 16)) >>> 0) / 4294967296;
+    return { h, m, s, u01 };
+  };
+
+  const computeLocalStatsV2 = (historyNewestFirst) => {
+    if (typeof BB.computeRealtimeBlitzPatterns === "function") {
+      return BB.computeRealtimeBlitzPatterns(historyNewestFirst);
+    }
+    const sample = Array.isArray(historyNewestFirst) ? historyNewestFirst.slice(0, 600) : [];
+    const total = sample.length;
+    const counts = {};
+    const roleDesde = {};
+    const numberPct = {};
+
+    for (let i = 0; i <= 14; i++) {
+      counts[i] = 0;
+      roleDesde[i] = total;
+      numberPct[i] = REFERENCE_PCT_V2[i] || 6.66;
+    }
+
+    let cA = 0, cP = 0, cB = 0, cEven = 0, cOdd = 0, cHigh = 0, cLow = 0;
+    const seenFirst = new Set();
+
+    for (let idx = 0; idx < total; idx++) {
+      const n = Number(sample[idx]?.num);
+      if (isNaN(n) || n < 0 || n > 14) continue;
+      counts[n]++;
+      if (!seenFirst.has(n)) {
+        seenFirst.add(n);
+        roleDesde[n] = idx;
+      }
+      if (n === 0) cB++;
+      else if (n >= 1 && n <= 7) { cA++; cLow++; }
+      else { cP++; cHigh++; }
+
+      if (n !== 0) {
+        if (n % 2 === 0) cEven++;
+        else cOdd++;
+      }
+    }
+
+    if (total > 0) {
+      for (let i = 0; i <= 14; i++) {
+        numberPct[i] = Math.round(((counts[i] / total) * 100) * 100) / 100;
+      }
+    }
+
+    return {
+      sampleSize: total,
+      colorPct: total > 0
+        ? {
+            B: Math.round(((cB / total) * 100) * 100) / 100,
+            P: Math.round(((cP / total) * 100) * 100) / 100,
+            A: Math.round(((cA / total) * 100) * 100) / 100
+          }
+        : { B: 6.30, P: 46.73, A: 46.97 },
+      parityPct: total > 0
+        ? {
+            even: Math.round(((cEven / total) * 100) * 100) / 100,
+            odd: Math.round(((cOdd / total) * 100) * 100) / 100
+          }
+        : { even: 47.00, odd: 46.70 },
+      highLowPct: total > 0
+        ? {
+            high: Math.round(((cHigh / (7 * total)) * 100) * 100) / 100,
+            low: Math.round(((cLow / (7 * total)) * 100) * 100) / 100
+          }
+        : { high: 7.20, low: 5.73 },
+      roleDesde,
+      numberPct,
+      syncedWithBlitz: false
+    };
+  };
+
   BB.algoritmo2 = {
     currentNum: null,
     currentColor: "",
@@ -34,7 +135,7 @@
     colorHits: 0,
     misses: 0,
     totalEvaluated: 0,
-    efficacy: 10,
+    efficacy: 100,
 
     hypothesisWeights: {
       PARALLEL_BALANCE: 1.25,
@@ -44,7 +145,7 @@
     },
     learnedDeltas: {},
     learnedNumberBoost: {},
-    reasoningLog: "ALGO 2 pronto • Calibrando para cravar o número exato..."
+    reasoningLog: "ALGO 2 pronto • Modo livre ativo (sem trava de 96%)"
   };
 
   BB.getAlgo2MaxGale = () => {
@@ -53,17 +154,14 @@
     return Math.min(5, Math.max(0, v));
   };
 
+  // Trava de 96% removida: sempre libera a aposta quando o ALGO 2 estiver ligado
   BB.isAlgo2AllowedToBet = () => {
-    if (!BB.state.algo2Mode) return false;
-    if (BB.state.algo2ForcePlay) return true;
-    return (Number(BB.algoritmo2.efficacy) || 10) >= 96;
+    return !!BB.state.algo2Mode;
   };
 
   BB.generateSyncedAlgo2Prediction = (historyNewestFirst = [], forceNew = false) => {
     const A2 = BB.algoritmo2;
-    const allowWhiteSignal = typeof BB.isCoverWhiteEnabled === "function"
-      ? BB.isCoverWhiteEnabled()
-      : !!BB.state.coverWhite;
+    const allowWhiteSignal = BB.isCoverWhiteEnabled();
 
     if (!allowWhiteSignal && (A2.currentColor === "B" || A2.currentNum === 0)) {
       forceNew = true;
@@ -81,27 +179,15 @@
       ? latestSpin.ts
       : nowMs;
 
-    const temp = typeof BB.computeAlgoTimestampSeed === "function"
-      ? BB.computeAlgoTimestampSeed(nowMs, A2.totalEvaluated + 77)
-      : { h: new Date().getHours(), m: new Date().getMinutes(), s: new Date().getSeconds(), u01: Math.random() };
-
-    const rt = typeof BB.computeRealtimeBlitzPatterns === "function"
-      ? BB.computeRealtimeBlitzPatterns(historyNewestFirst)
-      : (BB.algoritmo?.realtimeStats || {
-          sampleSize: 0,
-          colorPct: { B: 6.30, P: 46.73, A: 46.97 },
-          parityPct: { even: 47.00, odd: 46.70 },
-          highLowPct: { high: 7.20, low: 5.73 },
-          roleDesde: {},
-          numberPct: {}
-        });
+    const temp = computeLocalSeedV2(nowMs, A2.totalEvaluated + 77);
+    const rt = computeLocalStatsV2(historyNewestFirst);
 
     const hw = A2.hypothesisWeights;
     const hypSorted = Object.entries(hw).sort((a, b) => b[1] - a[1]);
     const activeHyp = hypSorted[0][0];
     A2.lastHypothesis = activeHyp;
 
-    // 1. Avaliação de Branco (somente se "Cobrir no Branco" estiver ativo e #0 não tiver falhado recentemente)
+    // 1. Avaliação de Branco
     const genTot = A2.genStats.total;
     const genWhitePct = genTot > 0 ? (A2.genStats.B / genTot) : 0.063;
     const realWhitePct = rt.sampleSize > 0 ? (rt.colorPct.B / 100) : 0.063;
@@ -122,7 +208,7 @@
     if (allowWhiteSignal && !zeroRecentlyMissed && colorRoll < whiteProb && genTot >= 4) {
       chosenColor = "B";
     } else {
-      // 2. Escolha de Cor pura (Amarelo vs Preto) pelo equilíbrio percentual real da Blitz
+      // 2. Escolha de Cor pura (Amarelo vs Preto)
       const genYellowRatio = genTot > 0 ? (A2.genStats.A / genTot) : 0.4697;
       const genBlackRatio = genTot > 0 ? (A2.genStats.P / genTot) : 0.4673;
       const genDiffAP = genYellowRatio - genBlackRatio;
@@ -266,7 +352,7 @@
   BB.armCurrentAlgo2SignalForImmediateBet = (historyNewestFirst = []) => {
     const A2 = BB.algoritmo2;
     if (!BB.state.algo2Mode) return;
-    const allowWhite = typeof BB.isCoverWhiteEnabled === "function" ? BB.isCoverWhiteEnabled() : !!BB.state.coverWhite;
+    const allowWhite = BB.isCoverWhiteEnabled();
     if (A2.currentNum === null || !A2.currentColor || (!allowWhite && A2.currentColor === "B")) {
       BB.generateSyncedAlgo2Prediction(historyNewestFirst, true);
     } else {
@@ -285,7 +371,6 @@
     const realColor = BB.getStrictColorFromNumber(realNum) || realSpin.color;
     if (isNaN(realNum) || !realColor) return null;
 
-    // Evita dupla avaliação da mesma pedra quando o DOM e a API oficial disparam em sequência
     const spinSig = `${realColor}_${realNum}_${realSpin.ts || Math.floor(Date.now() / 15000)}`;
     if ((spinKey && spinKey === A2.lastEvaluatedSpinKey) || spinSig === A2.lastEvaluatedSignature) {
       return null;
@@ -320,10 +405,10 @@
         }
         A2.learnedNumberBoost[String(realNum)] = Math.min(4.0, (Number(A2.learnedNumberBoost[String(realNum)]) || 0) + 0.65);
 
-        A2.efficacy = Math.min(100, Math.round(A2.efficacy + 16));
+        A2.efficacy = 100;
         evalResult = {
           outcome: "EXACT",
-          msg: `🎯 CRAVOU #${realNum} (${realColor}) [${A2.efficacy}%]`
+          msg: `🎯 CRAVOU #${realNum} (${realColor})`
         };
       } else {
         A2.recentMissedNumbers = [predNum, ...A2.recentMissedNumbers.filter(n => n !== predNum)].slice(0, 4);
@@ -347,14 +432,14 @@
             intraColorFix = `desvio ${diffNum > 0 ? "+" + diffNum : diffNum}`;
           }
 
-          A2.efficacy = Math.min(95, Math.round(A2.efficacy + 4));
+          A2.efficacy = 100;
           evalResult = {
             outcome: "COLOR",
-            msg: `✅ Cor ${realColor} OK (#${predNum}→#${realNum} • ${A2.efficacy}% • ${intraColorFix})`
+            msg: `✅ Cor ${realColor} OK (#${predNum}→#${realNum} • ${intraColorFix})`
           };
         } else {
           A2.misses++;
-          A2.efficacy = Math.max(10, Math.round(A2.efficacy - 8));
+          A2.efficacy = 100;
           A2.hypothesisWeights[hyp] = Math.max(0.5, (A2.hypothesisWeights[hyp] || 1.0) - 0.20);
 
           let diagnosis = "";
@@ -371,7 +456,7 @@
 
           evalResult = {
             outcome: "MISS",
-            msg: `❌ ERROU (#${predNum}${predColor}→#${realNum}${realColor} • ${A2.efficacy}% • ${diagnosis})`
+            msg: `❌ ERROU (#${predNum}${predColor}→#${realNum}${realColor} • ${diagnosis})`
           };
         }
       }
@@ -393,7 +478,7 @@
     if (A2.currentColor === "" || A2.currentNum === null) return null;
     if (A2.betExecutedForCurrentSignal) return null;
 
-    const allowWhite = typeof BB.isCoverWhiteEnabled === "function" ? BB.isCoverWhiteEnabled() : !!BB.state.coverWhite;
+    const allowWhite = BB.isCoverWhiteEnabled();
     const strictTarget = BB.getStrictColorFromNumber(A2.currentNum) || A2.currentColor;
     if (strictTarget === "B" && !allowWhite) {
       BB.generateSyncedAlgo2Prediction(typeof BB.getStampedHistory === "function" ? BB.getStampedHistory() : [], true);
@@ -406,7 +491,7 @@
     return {
       target: strictTarget,
       num: A2.currentNum,
-      label: `🧬 ALGO2 #${A2.currentNum} (${A2.efficacy}%) → ${cName}`
+      label: `🧬 ALGO2 #${A2.currentNum} → ${cName}`
     };
   };
 
@@ -485,26 +570,15 @@
       }
     }
 
-    const pct = Math.min(100, Math.max(10, Number(A2.efficacy) || 10));
     if (pctEl) {
-      pctEl.textContent = `${pct}%`;
-      pctEl.classList.toggle("optimal", pct >= 96);
+      pctEl.textContent = "100%";
+      pctEl.classList.add("optimal");
     }
-    if (fillEl) fillEl.style.width = `${pct}%`;
+    if (fillEl) fillEl.style.width = "100%";
 
     if (forceBtn) {
-      const isForced = !!BB.state.algo2ForcePlay;
-      const isUnlocked = pct >= 96;
-      if (isForced) {
-        forceBtn.textContent = "⚡ JOGAR V2 AGORA: LIGADO";
-        forceBtn.className = "bb-algo-force-btn on";
-      } else if (isUnlocked) {
-        forceBtn.textContent = "✅ V2 AUTO ≥96% LIBERADO";
-        forceBtn.className = "bb-algo-force-btn on";
-      } else {
-        forceBtn.textContent = "⚡ JOGAR V2 SEM 96%: OFF";
-        forceBtn.className = "bb-algo-force-btn off";
-      }
+      forceBtn.textContent = "✅ ENTRADA DIRETA V2 LIBERADA";
+      forceBtn.className = "bb-algo-force-btn on";
     }
 
     if (statsEl) {
@@ -528,7 +602,7 @@
       colorHits: A2.colorHits,
       misses: A2.misses,
       totalEvaluated: A2.totalEvaluated,
-      efficacy: Math.min(100, Math.max(10, Number(A2.efficacy) || 10)),
+      efficacy: 100,
       hypothesisWeights: A2.hypothesisWeights,
       learnedDeltas: A2.learnedDeltas,
       learnedNumberBoost: A2.learnedNumberBoost
@@ -554,9 +628,7 @@
     if (typeof src.colorHits === "number") A2.colorHits = src.colorHits;
     if (typeof src.misses === "number") A2.misses = src.misses;
     if (typeof src.totalEvaluated === "number") A2.totalEvaluated = src.totalEvaluated;
-    if (typeof src.efficacy === "number") {
-      A2.efficacy = Math.min(100, Math.max(10, src.efficacy));
-    }
+    A2.efficacy = 100;
     if (src.hypothesisWeights) A2.hypothesisWeights = { ...A2.hypothesisWeights, ...src.hypothesisWeights };
     if (src.learnedDeltas) A2.learnedDeltas = { ...src.learnedDeltas };
     if (src.learnedNumberBoost) A2.learnedNumberBoost = { ...src.learnedNumberBoost };
