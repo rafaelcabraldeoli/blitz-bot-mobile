@@ -25,11 +25,6 @@
     lastHypothesis: "FREQUENCY_DISPERSION",
     lastFeatures: null,
 
-    // Memória de sinais para calibração por atraso de rodadas (ex: gerou #5 e saiu 3 rodadas depois)
-    pendingSignals: [],
-    lagWeights: { 0: 1.5, 1: 1.0, 2: 1.0, 3: 1.0, 4: 1.0, 5: 1.0, 6: 1.0 },
-    activeLagOffset: 0,
-
     recentMissedNumbers: [],
     lastPredictedNum: null,
 
@@ -49,7 +44,7 @@
     },
     learnedDeltas: {},
     learnedNumberBoost: {},
-    reasoningLog: "ALGO 2 pronto • Calibrando fase e número exato..."
+    reasoningLog: "ALGO 2 pronto • Calibrando para cravar o número exato..."
   };
 
   BB.getAlgo2MaxGale = () => {
@@ -82,12 +77,6 @@
     const latestSpin = Array.isArray(historyNewestFirst) && historyNewestFirst.length > 0 ? historyNewestFirst[0] : null;
     const latestKey = latestSpin && typeof BB.getSpinFingerprint === "function" ? BB.getSpinFingerprint(latestSpin) : "";
 
-    // Desloca a pedra de referência conforme o atraso de rodadas calibrado (activeLagOffset)
-    const lagIdx = Math.min(Math.max(0, (historyNewestFirst?.length || 1) - 1), Number(A2.activeLagOffset) || 0);
-    const referenceSpin = Array.isArray(historyNewestFirst) && historyNewestFirst.length > 0
-      ? historyNewestFirst[lagIdx]
-      : null;
-
     const alignedStartMs = (latestSpin && latestSpin.ts > 0 && Math.abs(nowMs - latestSpin.ts) < 28000)
       ? latestSpin.ts
       : nowMs;
@@ -112,7 +101,7 @@
     const activeHyp = hypSorted[0][0];
     A2.lastHypothesis = activeHyp;
 
-    // 1. Avaliação de Branco
+    // 1. Avaliação de Branco (somente se "Cobrir no Branco" estiver ativo e #0 não tiver falhado recentemente)
     const genTot = A2.genStats.total;
     const genWhitePct = genTot > 0 ? (A2.genStats.B / genTot) : 0.063;
     const realWhitePct = rt.sampleSize > 0 ? (rt.colorPct.B / 100) : 0.063;
@@ -133,7 +122,7 @@
     if (allowWhiteSignal && !zeroRecentlyMissed && colorRoll < whiteProb && genTot >= 4) {
       chosenColor = "B";
     } else {
-      // 2. Escolha de Cor (Amarelo vs Preto)
+      // 2. Escolha de Cor pura (Amarelo vs Preto) pelo equilíbrio percentual real da Blitz
       const genYellowRatio = genTot > 0 ? (A2.genStats.A / genTot) : 0.4697;
       const genBlackRatio = genTot > 0 ? (A2.genStats.P / genTot) : 0.4673;
       const genDiffAP = genYellowRatio - genBlackRatio;
@@ -166,8 +155,7 @@
       A2.pendingEntryForBot = true;
       A2.betExecutedForCurrentSignal = false;
       A2.lastFeatures = { h: temp.h, m: temp.m, s: temp.s, parity: "EVEN", delta: 0, num: 0, color: "B" };
-      const lagTag = A2.activeLagOffset > 0 ? ` • Fase +${A2.activeLagOffset}c` : "";
-      A2.reasoningLog = `⚪ Alvo Branco #0 (Blitz ${rt.colorPct.B}%${lagTag})`;
+      A2.reasoningLog = `⚪ Alvo Branco #0 (Blitz ${rt.colorPct.B}% • freq #0: ${obsZeroPct}%)`;
       BB.saveAlgoritmo2State();
       BB.renderAlgoritmo2CardUI();
       return { num: 0, color: "B" };
@@ -186,7 +174,7 @@
     const dispersionSpan = Math.max(0.5, Math.abs(maxStonePct - minStonePct));
     const dispersionScale = Math.min(2.2, Math.max(0.8, dispersionSpan / 1.2));
 
-    const lastRealNum = referenceSpin ? Number(referenceSpin.num) : ((temp.m + temp.s) % 15);
+    const lastRealNum = latestSpin ? Number(latestSpin.num) : ((temp.m + temp.s) % 15);
     const lastRealEven = (lastRealNum % 2 === 0);
 
     let bestNum = candidates[0];
@@ -269,8 +257,7 @@
     const cLabel = strictColor === "A" ? "Amarelo" : "Preto";
     const parLabel = bestNum % 2 === 0 ? "Par" : "Ímpar";
     const obsNumPct = rt.numberPct[bestNum] !== undefined ? `${rt.numberPct[bestNum]}%` : "-";
-    const lagTag = A2.activeLagOffset > 0 ? ` • Fase +${A2.activeLagOffset}c` : "";
-    A2.reasoningLog = `🎯 Alvo #${bestNum} ${cLabel} (${parLabel} • ${obsNumPct}${lagTag})`;
+    A2.reasoningLog = `🎯 Alvo #${bestNum} ${cLabel} (${parLabel} • freq ${obsNumPct})`;
     BB.saveAlgoritmo2State();
     BB.renderAlgoritmo2CardUI();
     return { num: bestNum, color: strictColor };
@@ -298,6 +285,7 @@
     const realColor = BB.getStrictColorFromNumber(realNum) || realSpin.color;
     if (isNaN(realNum) || !realColor) return null;
 
+    // Evita dupla avaliação da mesma pedra quando o DOM e a API oficial disparam em sequência
     const spinSig = `${realColor}_${realNum}_${realSpin.ts || Math.floor(Date.now() / 15000)}`;
     if ((spinKey && spinKey === A2.lastEvaluatedSpinKey) || spinSig === A2.lastEvaluatedSignature) {
       return null;
@@ -305,30 +293,9 @@
     if (spinKey) A2.lastEvaluatedSpinKey = spinKey;
     A2.lastEvaluatedSignature = spinSig;
 
-    // Guarda o sinal gerado na fila de observação (até 6 rodadas atrás) para detectar atraso de casas
-    const hasActiveSignalToEval = !!(A2.awaitingRealResult && A2.currentNum !== null && A2.currentColor && spinKey !== A2.generatedAfterSpinKey);
-    if (hasActiveSignalToEval) {
-      A2.pendingSignals.unshift({
-        num: Number(A2.currentNum),
-        color: BB.getStrictColorFromNumber(A2.currentNum) || String(A2.currentColor),
-        hyp: A2.lastHypothesis || "FREQUENCY_DISPERSION",
-        age: 0
-      });
-      if (A2.pendingSignals.length > 6) A2.pendingSignals.length = 6;
-    }
-
-    // Incrementa a idade de cada sinal guardado e checa se o número que saiu agora estava previsto rodadas antes
-    let delayedHitV2 = null;
-    for (let i = 0; i < A2.pendingSignals.length; i++) {
-      A2.pendingSignals[i].age++;
-      if (A2.pendingSignals[i].num === realNum && A2.pendingSignals[i].age > 1 && !delayedHitV2) {
-        delayedHitV2 = A2.pendingSignals[i];
-      }
-    }
-
     let evalResult = null;
 
-    if (hasActiveSignalToEval) {
+    if (A2.awaitingRealResult && A2.currentNum !== null && A2.currentColor && spinKey !== A2.generatedAfterSpinKey) {
       A2.awaitingRealResult = false;
       A2.totalEvaluated++;
 
@@ -341,13 +308,11 @@
       if (predNum === realNum) {
         A2.exactHits++;
         A2.colorHits++;
-        A2.lagWeights[0] = Math.min(4.5, (Number(A2.lagWeights[0]) || 1.5) + 0.40);
         A2.hypothesisWeights[hyp] = Math.min(3.5, (A2.hypothesisWeights[hyp] || 1.0) + 0.30);
         A2.hypothesisWeights.FREQUENCY_DISPERSION = Math.min(3.5, A2.hypothesisWeights.FREQUENCY_DISPERSION + 0.20);
         A2.hypothesisWeights.PARITY_EQUILIBRIUM = Math.min(3.5, A2.hypothesisWeights.PARITY_EQUILIBRIUM + 0.15);
 
         A2.recentMissedNumbers = A2.recentMissedNumbers.filter(n => n !== predNum);
-        A2.pendingSignals = A2.pendingSignals.filter(s => s.num !== realNum);
 
         if (A2.lastFeatures && A2.lastFeatures.delta !== undefined) {
           const dKey = String(A2.lastFeatures.delta);
@@ -410,35 +375,6 @@
           };
         }
       }
-    }
-
-    // Calibração por latência: ex. gerou sinal #5 e o #5 apareceu 3 rodadas depois
-    if (delayedHitV2) {
-      const lag = delayedHitV2.age;
-      A2.lagWeights[lag] = Math.min(4.5, (Number(A2.lagWeights[lag]) || 1.0) + 0.65);
-
-      let bestLag = 0;
-      let bestScore = -1;
-      for (const [k, v] of Object.entries(A2.lagWeights)) {
-        if (v > bestScore) {
-          bestScore = v;
-          bestLag = Number(k);
-        }
-      }
-      A2.activeLagOffset = bestLag;
-
-      // Remove a punição que tinha sido dada ao número e devolve boost positivo
-      A2.recentMissedNumbers = A2.recentMissedNumbers.filter(n => n !== realNum);
-      A2.learnedNumberBoost[String(realNum)] = Math.min(4.0, (Number(A2.learnedNumberBoost[String(realNum)]) || 0) + 0.55);
-      A2.hypothesisWeights[delayedHitV2.hyp] = Math.min(3.5, (A2.hypothesisWeights[delayedHitV2.hyp] || 1.0) + 0.25);
-      A2.efficacy = Math.min(100, Math.round(A2.efficacy + 9));
-
-      A2.pendingSignals = A2.pendingSignals.filter(s => s !== delayedHitV2);
-
-      evalResult = {
-        outcome: "DELAYED_EXACT",
-        msg: `⏱️ V2 CALIBRADO! #${realNum} saiu após ${lag} rodada(s) • Fase +${bestLag}c [${A2.efficacy}%]`
-      };
     }
 
     const nextPred = BB.generateSyncedAlgo2Prediction(historyNewestFirst, true);
@@ -572,7 +508,9 @@
     }
 
     if (statsEl) {
-      statsEl.innerHTML = `<span>Exatos: <b style="color:#4ade80;">${A2.exactHits}</b> | Cor: <b style="color:#38bdf8;">${A2.colorHits}</b></span><span>Fase: +${A2.activeLagOffset}c</span>`;
+      const highP = rt.highLowPct?.high ?? 7.20;
+      const lowP = rt.highLowPct?.low ?? 5.73;
+      statsEl.innerHTML = `<span>Exatos: <b style="color:#4ade80;">${A2.exactHits}</b> | Cor: <b style="color:#38bdf8;">${A2.colorHits}</b></span><span>Máx/Mín: ${highP}/${lowP}%</span>`;
     }
 
     if (rtBarEl) {
@@ -593,9 +531,7 @@
       efficacy: Math.min(100, Math.max(10, Number(A2.efficacy) || 10)),
       hypothesisWeights: A2.hypothesisWeights,
       learnedDeltas: A2.learnedDeltas,
-      learnedNumberBoost: A2.learnedNumberBoost,
-      lagWeights: A2.lagWeights,
-      activeLagOffset: A2.activeLagOffset
+      learnedNumberBoost: A2.learnedNumberBoost
     };
     try {
       localStorage.setItem("blitzAlgoritmo2V1", JSON.stringify(payload));
@@ -624,7 +560,5 @@
     if (src.hypothesisWeights) A2.hypothesisWeights = { ...A2.hypothesisWeights, ...src.hypothesisWeights };
     if (src.learnedDeltas) A2.learnedDeltas = { ...src.learnedDeltas };
     if (src.learnedNumberBoost) A2.learnedNumberBoost = { ...src.learnedNumberBoost };
-    if (src.lagWeights) A2.lagWeights = { ...A2.lagWeights, ...src.lagWeights };
-    if (typeof src.activeLagOffset === "number") A2.activeLagOffset = src.activeLagOffset;
   };
 })();
